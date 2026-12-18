@@ -17,7 +17,8 @@
     "data:natural:fetch": "node src/scripts/fetchNaturalProducts.js",
     "data:natural": "node src/scripts/importNaturalProducts.js",
     "images:warm": "node src/scripts/warmImages.js",
-    "data:custom-tee": "node src/scripts/setupCustomTee.js"
+    "data:custom-tee": "node src/scripts/setupCustomTee.js",
+    "eval:agent": "node src/scripts/evalAgent.js"
   },
   "author": "jai",
   "license": "ISC",

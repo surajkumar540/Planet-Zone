@@ -10,7 +10,7 @@ const smart = require("../smart/smart.service");
 const { getChatModel, llmStatus, UsageTracker } = require("../../services/llm/model");
 const { getMemory, ownerKey } = require("./memory");
 const { buildGraph, RECURSION_LIMIT } = require("./graph");
-const { SUGGESTIONS } = require("./guard");
+const { SUGGESTIONS, checkInput } = require("./guard");
 const { TOOL_NAMES } = require("./tools");
 
 /**
@@ -57,11 +57,13 @@ const collectTurn = (messages) => {
   const toolCalls = [];
   let signin = false;
   let cart = null;
+  // What the model asked each tool for (shown in the API for transparency).
+  const argsById = new Map(turn.flatMap((message) => (message.tool_calls || []).map((call) => [call.id, call.args])));
   for (const message of turn) {
     if (typeOf(message) !== "tool") continue;
     const artifact = message.artifact || {};
     if (!artifact.tool) continue; // a call skipped at the lookup limit never ran
-    toolCalls.push({ name: message.name, ms: artifact.ms });
+    toolCalls.push({ name: message.name, args: argsById.get(message.tool_call_id) || {}, ms: artifact.ms });
     (artifact.products || []).forEach((product) => product && products.set(product._id, product));
     (artifact.orders || []).forEach((order) => order && orders.set(order._id, order)); // later = fresher
     if (artifact.signin) signin = true;
@@ -178,7 +180,12 @@ const fallbackReason = (error) =>
  */
 const chat = async ({ message, threadId: requested, cart, auth, onEvent }) => {
   const started = Date.now();
-  if (!getChatModel()) return rulesAnswer(message, auth, { threadId: null, fallbackReason: "agent_off" });
+  if (!getChatModel()) {
+    // Same guard as the graph's first node, so both engines refuse alike.
+    const verdict = checkInput(message);
+    if (!verdict.ok) return { reply: verdict.reply, engine: "rules", blocked: verdict.reason, suggestions: SUGGESTIONS, products: [], orders: [], toolCalls: [], threadId: null };
+    return rulesAnswer(message, auth, { threadId: null, fallbackReason: "agent_off" });
+  }
 
   const graph = await getGraph();
   const threadId = await resolveThread(requested, auth);

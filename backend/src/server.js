@@ -12,6 +12,8 @@ const start = async () => {
     logger.info(`API listening on port ${env.PORT} in ${env.NODE_ENV} mode`);
     // Load the local AI models and index the catalogue in the background.
     if (env.AI_FEATURES !== "off") require("./services/ai/productIndex").warmUp();
+    // Agent: build the model client and open conversation memory early.
+    if (require("./services/llm/model").getChatModel()) require("./modules/agent/memory").getMemory();
   });
 };
 
@@ -31,6 +33,7 @@ const shutdown = async (signal) => {
 
   try {
     if (server) await new Promise((resolve) => server.close(resolve));
+    await require("./modules/agent/memory").closeMemory();
     await disconnectDatabase();
     logger.info("Shutdown complete");
     process.exit(0);

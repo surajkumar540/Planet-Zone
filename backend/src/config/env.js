@@ -42,6 +42,27 @@ const envSchema = z.object({
   // the models, e.g. on a very small server.
   AI_FEATURES: z.enum(["on", "off"]).default("on"),
 
+  // Agentic shopping assistant (LangChain.js + LangGraph.js). "off" keeps the
+  // rule-based assistant only. The agent falls back to the rules on a missing
+  // key, a timeout or any model error.
+  LLM_PROVIDER: z.enum(["groq", "gemini", "off"]).default("off"),
+  GROQ_API_KEY: z.string().trim().optional().default(""),
+  GOOGLE_API_KEY: z.string().trim().optional().default(""),
+  // Empty picks the provider default (see services/llm/model.js).
+  LLM_MODEL: z.string().trim().optional().default(""),
+  // Budget for one whole agent turn (all model and tool calls).
+  LLM_TIMEOUT_MS: z.coerce.number().int().min(2000).max(120000).default(20000),
+  // Conversation memory: "postgres" keeps threads in DATABASE_URL (schema
+  // agent_memory, outside Prisma's tables); "memory" keeps them in this process.
+  AGENT_MEMORY: z.enum(["postgres", "memory"]).default("memory"),
+
+  // LangSmith tracing (optional). Traces are sent only when this is "true"
+  // and an API key is set.
+  LANGSMITH_TRACING: z.enum(["true", "false"]).default("false"),
+  LANGSMITH_API_KEY: z.string().trim().optional().default(""),
+  LANGSMITH_PROJECT: z.string().trim().default("planet-zone"),
+  LANGSMITH_ENDPOINT: z.string().url().optional(),
+
   // Public address of this API, for links to T-shirt design previews. Render
   // sets RENDER_EXTERNAL_URL itself; otherwise http://localhost:PORT is used.
   PUBLIC_API_URL: z.string().url().optional(),

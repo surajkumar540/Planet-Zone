@@ -809,4 +809,22 @@ const forYou = async ({ userId, seen = [], limit = 8 }) => {
   return { personalised: true, products: scored };
 };
 
-module.exports = { searchByMeaning, searchByPhoto, aiStatus, assistant, similar, alternatives, boughtTogether, forYou, getProductsByIds, _parse: { parseBudget, parseSort, toAmount } };
+module.exports = {
+  searchByMeaning,
+  searchByPhoto,
+  aiStatus,
+  assistant,
+  similar,
+  alternatives,
+  boughtTogether,
+  forYou,
+  getProductsByIds,
+  // Shared with the agent tools (modules/agent/tools), so both assistants
+  // answer from the same rules and the same data.
+  findProducts,
+  vocabulary,
+  answerFaq,
+  findMyOrders,
+  FINISHED,
+  _parse: { parseBudget, parseSort, toAmount },
+};

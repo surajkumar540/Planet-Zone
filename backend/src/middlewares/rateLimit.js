@@ -35,4 +35,11 @@ const otpLimiter = buildLimiter({
   message: "Too many OTP requests, please try again later",
 });
 
-module.exports = { apiLimiter, authLimiter, otpLimiter };
+/** Every agent message can cost several model calls, so it gets its own budget. */
+const agentLimiter = buildLimiter({
+  windowMs: 5 * 60 * 1000,
+  max: 30,
+  message: "You are sending messages too quickly. Please wait a minute and try again.",
+});
+
+module.exports = { apiLimiter, authLimiter, otpLimiter, agentLimiter };

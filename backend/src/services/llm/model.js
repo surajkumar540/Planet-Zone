@@ -27,12 +27,17 @@ const BUILDERS = {
   groq: () => {
     if (!env.GROQ_API_KEY) return null;
     const { ChatGroq } = require("@langchain/groq");
+    const model = env.LLM_MODEL || DEFAULT_MODELS.groq;
     return new ChatGroq({
       apiKey: env.GROQ_API_KEY,
-      model: env.LLM_MODEL || DEFAULT_MODELS.groq,
+      model,
       temperature: 0.2,
       maxRetries: 1,
       timeout: env.LLM_TIMEOUT_MS,
+      // GPT-OSS is a reasoning model. Picking a tool for a shopping question
+      // needs little thought, and low effort cuts tokens and latency (free
+      // tiers limit tokens per minute). Other models don't take this option.
+      ...(model.startsWith("openai/gpt-oss") ? { reasoningEffort: "low" } : {}),
     });
   },
   gemini: () => {

@@ -49,15 +49,42 @@ const args = Object.fromEntries(
   })
 );
 // Free tiers limit requests AND tokens per minute (Groq's free gpt-oss-120b:
-// 10 requests, 8000 tokens). After each case the run waits long enough for
-// the calls and tokens it just used, so a rate limit never turns a case into a
-// rules fallback.
+// 10 requests, 8000 tokens), counted over a rolling minute. Before every turn
+// the run waits until what it spent in the last 60 s, plus what a turn
+// usually costs, fits under both limits, so a rate limit never turns a case
+// into a rules fallback. --delay adds a fixed gap between turns on top.
 const RPM = Number(args.rpm ?? 10);
 const TPM = Number(args.tpm ?? 8000);
 const DELAY_MS = Number(args.delay ?? 1000);
-const pauseFor = (usage = {}) =>
-  Math.max(DELAY_MS, Math.ceil(((usage.calls || 0) * 60000) / RPM), Math.ceil(((usage.totalTokens || 0) * 60000) / TPM));
 const ONLY = args.only ? args.only.split(",") : null;
+
+const spent = []; // { at, tokens, calls } per turn
+let expected = { tokens: 3500, calls: 2 };
+
+const waitForBudget = async () => {
+  await sleep(DELAY_MS);
+  for (;;) {
+    const now = Date.now();
+    while (spent.length && now - spent[0].at > 60000) spent.shift();
+    const tokens = spent.reduce((sum, entry) => sum + entry.tokens, 0);
+    const calls = spent.reduce((sum, entry) => sum + entry.calls, 0);
+    if (tokens + expected.tokens <= TPM && calls + expected.calls <= RPM) return;
+    // Wait for the oldest turn to leave the window.
+    await sleep(Math.max(500, 60000 - (now - spent[0].at) + 250));
+  }
+};
+
+const recordSpend = (usage = {}) => {
+  const tokens = usage.totalTokens || 0;
+  const calls = usage.calls || 0;
+  spent.push({ at: Date.now(), tokens, calls });
+  // Expect the next turn to cost about as much as the dearer of the last two.
+  const recent = spent.slice(-2);
+  expected = {
+    tokens: Math.min(TPM, Math.max(2500, ...recent.map((entry) => entry.tokens))),
+    calls: Math.min(RPM, Math.max(1, ...recent.map((entry) => entry.calls))),
+  };
+};
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const DEVANAGARI = /[ऀ-ॿ]/;
@@ -287,16 +314,15 @@ const runCase = async (testCase, fixtures) => {
   const cart = testCase.cart ? testCase.cart(fixtures) : [];
   const steps = [];
   let threadId;
-  const started = Date.now();
   for (const turn of testCase.turns) {
+    await waitForBudget();
     const result =
       typeof turn === "string"
         ? await agent.chat({ message: turn, threadId, cart, auth })
         : await agent.resume({ threadId, approve: turn.resume, auth });
+    recordSpend(result.usage);
     threadId = result.threadId || threadId;
     steps.push(result);
-    // Multi-turn cases (cancel → confirm) wait between turns too.
-    if (testCase.turns.length > 1) await sleep(pauseFor(result.usage));
   }
   const last = steps[steps.length - 1];
   const calls = steps.flatMap((step) => step.toolCalls || []);
@@ -320,9 +346,9 @@ const runCase = async (testCase, fixtures) => {
     pass: engine === "agent" && toolOk !== false && behaviour,
     engine,
     fallbackReason: steps.find((step) => step.fallbackReason)?.fallbackReason || "",
-    ms: Date.now() - started,
+    // The agent's own time per turn; rate-limit waits are not counted.
+    ms: steps.reduce((sum, step) => sum + (step.ms || 0), 0),
     tokens,
-    lastUsage: last.usage || {},
     reply: last.reply,
   };
 };
@@ -383,7 +409,6 @@ const main = async () => {
       }
       rows.push(row);
       process.stdout.write(`${row.pass ? "pass" : "FAIL"}  ${row.ms} ms\n`);
-      await sleep(pauseFor(row.lastUsage));
     }
   } finally {
     await cleanUp();

@@ -60,7 +60,8 @@ const collectTurn = (messages) => {
   for (const message of turn) {
     if (typeOf(message) !== "tool") continue;
     const artifact = message.artifact || {};
-    toolCalls.push({ name: message.name, ms: artifact.ms ?? null });
+    if (!artifact.tool) continue; // a call skipped at the lookup limit never ran
+    toolCalls.push({ name: message.name, ms: artifact.ms });
     (artifact.products || []).forEach((product) => product && products.set(product._id, product));
     (artifact.orders || []).forEach((order) => order && orders.set(order._id, order)); // later = fresher
     if (artifact.signin) signin = true;

@@ -45,7 +45,17 @@ const memoryBackend = () => {
 const postgresBackend = async () => {
   const { Pool } = require("pg");
   const { PostgresSaver } = require("@langchain/langgraph-checkpoint-postgres");
-  const pool = new Pool({ connectionString: env.DATABASE_URL, max: 4, idleTimeoutMillis: 30000 });
+  // sslmode in the URL is replaced by an explicit, fully verified TLS setting
+  // (what pg does today anyway, minus its deprecation warning).
+  const url = new URL(env.DATABASE_URL);
+  const wantsTls = ["require", "prefer", "verify-ca", "verify-full"].includes(url.searchParams.get("sslmode"));
+  url.searchParams.delete("sslmode");
+  const pool = new Pool({
+    connectionString: url.toString(),
+    ssl: wantsTls ? { rejectUnauthorized: true } : undefined,
+    max: 4,
+    idleTimeoutMillis: 30000,
+  });
   pool.on("error", (error) => logger.warn(`Agent memory pool error: ${error.message}`));
 
   const saver = new PostgresSaver(pool, undefined, { schema: SCHEMA });

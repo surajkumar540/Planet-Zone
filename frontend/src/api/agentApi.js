@@ -14,7 +14,7 @@ export const getAgentStatus = () => axios.get("/api/agent/status").then((respons
 
 /** One message, answered in full. `cart` is toOrderCart(bag): ids and quantities only. */
 export const chatWithAgent = ({ message, threadId, cart }) =>
-  axios.post("/api/agent/chat", { message, threadId, cart }, { timeout: 60000 }).then((response) => response.data);
+  axios.post("/api/agent/chat", { message, cart, ...(threadId ? { threadId } : {}) }, { timeout: 60000 }).then((response) => response.data);
 
 /** Confirm (`approve: true`) or refuse a pending action such as cancelling an order. */
 export const resumeAgent = ({ threadId, approve }) =>
@@ -30,7 +30,7 @@ export const streamAgent = async ({ message, threadId, cart, onToken, onTool, si
   const response = await fetch(`${baseURL}/api/agent/stream`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "text/event-stream", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-    body: JSON.stringify({ message, threadId, cart }),
+    body: JSON.stringify({ message, cart, ...(threadId ? { threadId } : {}) }),
     signal,
   });
   if (!response.ok || !response.body) {

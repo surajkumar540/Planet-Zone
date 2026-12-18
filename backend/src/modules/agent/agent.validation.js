@@ -19,7 +19,8 @@ const cartLine = z.object({
 
 const chatSchema = z.object({
   message: z.string().trim().min(1, "Type a question").max(MAX_MESSAGE, `Keep questions under ${MAX_MESSAGE} characters`),
-  threadId: uuid.optional(),
+  // A new chat may send null; treat it like no thread.
+  threadId: uuid.nullish().transform((value) => value ?? undefined),
   cart: z.array(cartLine).max(30).optional().default([]),
 });
 

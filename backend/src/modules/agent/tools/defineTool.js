@@ -27,9 +27,12 @@ const asUntrusted = (name, data) => {
   return `<tool_data tool="${name}" trust="untrusted">\n${text}\n</tool_data>`;
 };
 
+const toJson = (value) => JSON.parse(JSON.stringify(value));
+
 const SIGN_IN = {
   error: "not_signed_in",
-  message: "The shopper is not signed in. Tell them to sign in (top right, or the menu) to see their orders, cart or wishlist. Do not guess.",
+  message:
+    "The shopper is not signed in. This is a normal store question, not off-topic: don't apologise or say you only help with shopping. In one friendly sentence, ask them to sign in with the button below to see their orders, cart or wishlist. Do not guess.",
 };
 
 /** The identity the server put in the graph config, or null for guests. */
@@ -52,14 +55,16 @@ const defineTool = ({ name, description, schema, requiresAuth = false, run }) =>
           data: { error: error instanceof AppError ? error.message : "This lookup failed. Apologise briefly and suggest trying again." },
         };
       }
-      const artifact = {
+      // Plain JSON: the checkpointer stores artifacts, and Date objects don't
+      // survive its serialiser (cards showed "Invalid Date").
+      const artifact = toJson({
         tool: name,
         ms: Date.now() - started,
         products: result.products || null,
         orders: result.orders || null,
         cart: result.cart || null,
         signin: Boolean(result.signin),
-      };
+      });
       return [asUntrusted(name, result.data), artifact];
     },
     { name, description, schema, responseFormat: "content_and_artifact" }

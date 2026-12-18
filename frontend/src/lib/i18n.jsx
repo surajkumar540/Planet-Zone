@@ -27,6 +27,35 @@ export const LANGUAGES = [
 const STORAGE_KEY = "planet.language";
 
 const HI = {
+  // Shopping assistant (AI agent)
+  "AI agent": "AI एजेंट",
+  Basic: "बेसिक",
+  "Answered by the AI agent": "AI एजेंट ने जवाब दिया",
+  "Answered by the basic assistant (rules)": "बेसिक सहायक (नियमों) ने जवाब दिया",
+  "Please confirm": "कृपया पुष्टि करें",
+  "Confirm cancel": "रद्द करने की पुष्टि करें",
+  "Keep order": "ऑर्डर रखें",
+  "Working…": "हो रहा है…",
+  "You confirmed the cancellation": "आपने रद्द करने की पुष्टि की",
+  "You kept this order": "आपने यह ऑर्डर रखा",
+  "No longer waiting for an answer": "अब जवाब का इंतज़ार नहीं",
+  "Searching the catalogue…": "कैटलॉग में खोज रहे हैं…",
+  "Reading product details…": "प्रोडक्ट की जानकारी पढ़ रहे हैं…",
+  "Checking store policy…": "स्टोर नीति देख रहे हैं…",
+  "Looking up your orders…": "आपके ऑर्डर देख रहे हैं…",
+  "Tracking your order…": "आपका ऑर्डर ट्रैक कर रहे हैं…",
+  "Checking your bag…": "आपका बैग देख रहे हैं…",
+  "Opening your wishlist…": "आपकी विशलिस्ट खोल रहे हैं…",
+  "Preparing the cancellation…": "रद्द करने की तैयारी…",
+  "Working on it…": "काम कर रहे हैं…",
+  "Sorry, I couldn't do that just now.": "माफ़ कीजिए, अभी यह नहीं हो सका।",
+  "Ask about products or your orders…": "प्रोडक्ट या अपने ऑर्डर के बारे में पूछें…",
+  "Signed in as": "साइन इन:",
+  you: "आप",
+  "Products, orders & delivery": "प्रोडक्ट, ऑर्डर और डिलीवरी",
+  "An AI agent answers using our catalogue, your account and store rules. It never invents prices or orders.": "AI एजेंट हमारे कैटलॉग, आपके खाते और स्टोर नियमों से जवाब देता है। यह कभी कीमतें या ऑर्डर नहीं गढ़ता।",
+  "Answers come from our catalogue, your account and store rules.": "जवाब हमारे कैटलॉग, आपके खाते और स्टोर नियमों से आते हैं।",
+
   // Navigation and account
   Home: "होम",
   Shop: "शॉप",

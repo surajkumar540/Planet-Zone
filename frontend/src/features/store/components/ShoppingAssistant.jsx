@@ -17,6 +17,8 @@ import {
   ScanSearch,
   RefreshCw,
   RotateCcw,
+  Search,
+  ShieldCheck,
   ShoppingBag,
   Sparkles,
   Tag,
@@ -25,9 +27,10 @@ import {
 } from "lucide-react";
 
 import { askAssistant } from "../../../api/smartApi";
+import { chatWithAgent, getAgentStatus, resumeAgent, streamAgent } from "../../../api/agentApi";
 import { cancelOrder } from "../../../api/orderApi";
 import { openPhotoSearch } from "./PhotoSearch";
-import { useCart, useSession } from "../hooks/useStorefront";
+import { toOrderCart, useCart, useSession } from "../hooks/useStorefront";
 import { useCartFeedback } from "../hooks/useCartFeedback";
 import { useToast } from "../../../components/ui/Toast";
 import { getErrorMessage } from "../../../lib/apiError";
@@ -35,19 +38,24 @@ import { formatCurrency } from "../../../lib/format";
 import cn from "../../../lib/cn";
 import { img } from "../../../lib/img";
 import { useAiEnabled } from "../../../lib/aiStatus";
+import { useI18n } from "../../../lib/i18n";
 
 /**
  * Floating shopping assistant: the store's help chat.
  *
- * It finds products (plain rules over the real catalogue: categories,
- * brands, budgets, "cheapest"…), tracks the shopper's own orders with a live
- * progress bar, delivery date and tracking number, cancels an order that
- * hasn't been packed yet (after an explicit confirm), shows the bag and
- * wishlist, and answers delivery / payment / returns questions from the
- * store's settings. No AI service is involved and nothing is invented.
+ * Answers come from the AI agent on our API (LangGraph: an LLM that calls
+ * tools over the real catalogue, the shopper's orders, bag and wishlist, and
+ * the store's policies) and stream in as they are written. When the agent is
+ * off or fails, the server answers with the rule-based assistant instead;
+ * each reply carries a small "AI agent" / "Basic" badge saying which.
  *
- * The conversation lives in this tab (sessionStorage) and is cleared when a
- * different person signs in, so one shopper never sees another's orders.
+ * Cards (products, orders) are drawn from tool results, never from the
+ * model's text. Cancelling an order through the agent pauses for an explicit
+ * Confirm / Keep order (human in the loop) before anything changes.
+ *
+ * The conversation and its server thread id live in this tab
+ * (sessionStorage) and are reset when a different person signs in, so one
+ * shopper never sees another's orders.
  */
 
 const STORE_KEY = "planet.assistant";
@@ -73,15 +81,47 @@ const welcome = (name) => ({
   suggestions: ["Track my order", "Watches under 5000", "Best rated laptops", "Is cash on delivery available?"],
 });
 
-const loadConversation = (owner, name) => {
+const loadSaved = (owner) => {
   try {
     const saved = JSON.parse(sessionStorage.getItem(STORE_KEY) || "null");
-    if (saved?.owner === owner && Array.isArray(saved.messages) && saved.messages.length) return saved.messages;
+    if (saved?.owner === owner && Array.isArray(saved.messages) && saved.messages.length) return saved;
   } catch {
     // ignore
   }
-  return [welcome(name)];
+  return null;
 };
+
+const loadConversation = (owner, name) =>
+  // A reply cut off by a reload can't finish, so it is dropped.
+  loadSaved(owner)?.messages.filter((message) => !message.streaming) || [welcome(name)];
+
+/** What each tool is doing, shown while the agent works. */
+const TOOL_LABELS = {
+  search_products: "Searching the catalogue…",
+  get_product_details: "Reading product details…",
+  get_store_policy: "Checking store policy…",
+  get_my_orders: "Looking up your orders…",
+  track_order: "Tracking your order…",
+  get_cart: "Checking your bag…",
+  get_wishlist: "Opening your wishlist…",
+  cancel_order: "Preparing the cancellation…",
+};
+
+/** An /agent response as a chat message. */
+const fromAgent = (data) => ({
+  from: "bot",
+  answer: data.reply,
+  engine: data.engine,
+  type: data.type === "signin" || data.link?.to === "/login" ? "signin" : data.type || "agent",
+  products: data.products,
+  orders: data.orders,
+  suggestions: data.suggestions,
+  link: data.link,
+  source: data.source,
+  understood: data.understood,
+  pendingAction: data.pendingAction || null,
+  toolCalls: data.toolCalls || [],
+});
 
 const time = (value) => new Date(value).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 const day = (value) => new Date(value).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" });
@@ -298,6 +338,107 @@ const TypingDots = () => (
   </div>
 );
 
+/**
+ * Model replies can carry light markdown: keep line breaks, show **bold**,
+ * and drop list markers and headings that would read as stray symbols.
+ */
+const RichText = ({ text }) => (
+  <p className="whitespace-pre-line">
+    {String(text || "")
+      .replace(/^#{1,6}\s+/gm, "")
+      .replace(/^\s*[-*]\s+/gm, "• ")
+      .split(/(\*\*[^*]+\*\*)/g)
+      .map((part, index) => (/^\*\*[^*]+\*\*$/.test(part) ? <b key={index}>{part.slice(2, -2)}</b> : part))}
+  </p>
+);
+
+/** While the agent works: what it's doing right now, then the dots. */
+const AgentWorking = ({ tool }) => {
+  const { t } = useI18n();
+  return (
+    <div className="flex items-center gap-2">
+      <TypingDots />
+      {tool && (
+        <motion.span
+          key={tool}
+          initial={{ opacity: 0, x: -4 }}
+          animate={{ opacity: 1, x: 0 }}
+          className="inline-flex items-center gap-1 text-[0.75rem] font-medium text-content-muted"
+        >
+          <Search size={12} /> {t(TOOL_LABELS[tool] || "Working on it…")}
+        </motion.span>
+      )}
+    </div>
+  );
+};
+
+/** Which engine answered, with the tools it used on hover. */
+const EngineBadge = ({ engine, toolCalls }) => {
+  const { t } = useI18n();
+  if (!engine) return null;
+  const agent = engine === "agent";
+  const used = (toolCalls || []).map((call) => `${call.name}${call.ms != null ? ` (${call.ms} ms)` : ""}`).join(", ");
+  return (
+    <span
+      title={agent ? `${t("Answered by the AI agent")}${used ? ` · ${used}` : ""}` : t("Answered by the basic assistant (rules)")}
+      className={cn(
+        "inline-flex items-center gap-1 rounded-full px-1.5 py-px text-[0.625rem] font-semibold",
+        agent ? "bg-accent-subtle text-accent-text" : "bg-surface-sunken text-content-muted"
+      )}
+    >
+      {agent ? <Sparkles size={10} /> : <Bot size={10} />}
+      {agent ? t("AI agent") : t("Basic")}
+    </span>
+  );
+};
+
+/**
+ * Human in the loop: the agent asked to cancel an order and the server is
+ * paused until the shopper decides. Nothing changes unless they confirm.
+ */
+const PendingAction = ({ action, state, onDecide }) => {
+  const { t } = useI18n();
+  const settled = state === "approved" || state === "rejected" || state === "expired";
+  return (
+    <div className="mt-2 overflow-hidden rounded-2xl border border-status-warning bg-status-warning-bg">
+      <div className="flex items-start gap-2.5 p-3">
+        <ShieldCheck size={18} className="mt-0.5 shrink-0 text-status-warning" />
+        <div className="min-w-0 text-[0.8125rem] text-content">
+          <p className="font-semibold">{t("Please confirm")}</p>
+          <p className="mt-0.5 text-content-secondary">{action.summary}</p>
+        </div>
+      </div>
+      <div className="flex items-center gap-2 border-t border-line-subtle bg-surface px-3 py-2">
+        {settled ? (
+          <p className="flex items-center gap-1.5 text-[0.75rem] font-semibold text-content-secondary">
+            {state === "approved" ? <Check size={13} className="text-status-good" /> : <X size={13} />}
+            {state === "approved" ? t("You confirmed the cancellation") : state === "rejected" ? t("You kept this order") : t("No longer waiting for an answer")}
+          </p>
+        ) : (
+          <>
+            <button
+              type="button"
+              disabled={state === "busy"}
+              onClick={() => onDecide(true)}
+              className="rounded-full bg-status-critical px-3.5 py-1.5 text-[0.75rem] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-60"
+            >
+              {state === "busy" ? t("Working…") : t("Confirm cancel")}
+            </button>
+            <button
+              type="button"
+              disabled={state === "busy"}
+              onClick={() => onDecide(false)}
+              className="rounded-full border border-line px-3.5 py-1.5 text-[0.75rem] font-semibold text-content transition-colors hover:border-accent disabled:opacity-60"
+            >
+              {t("Keep order")}
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+};
+
 /* ------------------------------- The assistant ------------------------------- */
 
 const ShoppingAssistant = () => {
@@ -310,8 +451,13 @@ const ShoppingAssistant = () => {
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [nudge, setNudge] = useState(false);
+  const [threadId, setThreadId] = useState(() => loadSaved(owner)?.threadId || null);
+  // null = not known yet; false = the server has no agent, so answer bag
+  // questions here and use the rule-based endpoint directly.
+  const [agentOn, setAgentOn] = useState(null);
   const listRef = useRef(null);
   const inputRef = useRef(null);
+  const { t } = useI18n();
   const { add, items: bag, subtotal, count } = useCart();
   const notifyAdded = useCartFeedback();
   const toast = useToast();
@@ -322,17 +468,26 @@ const ShoppingAssistant = () => {
     if (lastOwner.current !== owner) {
       lastOwner.current = owner;
       setMessages([welcome(user?.firstName)]);
+      setThreadId(null);
     }
   }, [owner, user?.firstName]);
 
   useEffect(() => {
     try {
-      sessionStorage.setItem(STORE_KEY, JSON.stringify({ owner, messages: messages.slice(-30) }));
+      sessionStorage.setItem(STORE_KEY, JSON.stringify({ owner, threadId, messages: messages.slice(-30) }));
     } catch {
       // ignore
     }
     requestAnimationFrame(() => listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: "smooth" }));
-  }, [messages, open, owner, busy]);
+  }, [messages, open, owner, busy, threadId]);
+
+  // Ask once per page load whether the AI agent is switched on.
+  useEffect(() => {
+    if (!open || agentOn !== null) return;
+    getAgentStatus()
+      .then((response) => setAgentOn(Boolean(response.data?.ready)))
+      .catch(() => setAgentOn(false));
+  }, [open, agentOn]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -366,7 +521,20 @@ const ShoppingAssistant = () => {
     return () => clearTimeout(timer);
   }, [open, pathname]);
 
-  const push = (message) => setMessages((current) => [...current, { id: `${message.from}${Date.now()}${Math.random()}`, at: Date.now(), ...message }]);
+  const newId = (from) => `${from}${Date.now()}${Math.random()}`;
+  const push = (message) => setMessages((current) => [...current, { id: newId(message.from), at: Date.now(), ...message }]);
+  const patch = (id, change) =>
+    setMessages((current) => current.map((message) => (message.id === id ? { ...message, ...(typeof change === "function" ? change(message) : change) } : message)));
+
+  /** Order cards anywhere in the chat follow a cancellation made from any card. */
+  const markCancelled = (orderId) =>
+    setMessages((current) =>
+      current.map((message) =>
+        message.orders
+          ? { ...message, orders: message.orders.map((item) => (item._id === orderId ? { ...item, status: "cancelled", cancellable: false, expectedBy: null } : item)) }
+          : message
+      )
+    );
 
   /** Answered right here, from the bag in this browser. */
   const bagAnswer = () =>
@@ -374,27 +542,93 @@ const ShoppingAssistant = () => {
       ? { from: "bot", type: "bag", answer: `You have ${count} item${count === 1 ? "" : "s"} in your bag, ${formatCurrency(subtotal)} so far.`, bag: bag.slice(0, 4) }
       : { from: "bot", type: "text", answer: "Your bag is empty. Tell me what you're after and I'll find it.", suggestions: ["Deals on sale", "Best rated products"] };
 
+  /** The rule-based endpoint (used when the server has no agent at all). */
+  const askRules = async (question) => {
+    if (/\b(my )?(bag|cart|basket)\b/i.test(question) && !/\b(bags?|handbags?) (under|for|below)\b/i.test(question) && /\b(my|in|what'?s)\b/i.test(question)) {
+      return bagAnswer();
+    }
+    const response = await askAssistant(question);
+    return { from: "bot", engine: "rules", ...response.data };
+  };
+
   const ask = async (text) => {
     const question = text.trim();
     if (!question || busy) return;
     setInput("");
+    // A confirmation left unanswered is dropped by the server when the
+    // conversation moves on, so its buttons go too.
+    setMessages((current) =>
+      current.map((message) => (message.pendingAction && !message.decision ? { ...message, decision: "expired" } : message))
+    );
     push({ from: "user", text: question });
-    if (/\b(my )?(bag|cart|basket)\b/i.test(question) && !/\b(bags?|handbags?) (under|for|below)\b/i.test(question) && /\b(my|in|what'?s)\b/i.test(question)) {
-      setBusy(true);
-      setTimeout(() => {
-        push(bagAnswer());
+    setBusy(true);
+
+    if (agentOn === false) {
+      try {
+        push(await askRules(question));
+      } catch (error) {
+        push({ from: "bot", type: "error", answer: `${t("Sorry, I couldn't do that just now.")} ${getErrorMessage(error)}` });
+      } finally {
         setBusy(false);
-      }, 350);
+      }
       return;
     }
-    setBusy(true);
+
+    // The reply streams into this message as it is written.
+    const id = newId("bot");
+    setMessages((current) => [...current, { id, from: "bot", at: Date.now(), streaming: true, answer: "", tool: null }]);
+    const request = { message: question, threadId, cart: toOrderCart(bag) };
     try {
-      const response = await askAssistant(question);
-      push({ from: "bot", ...response.data });
+      let data;
+      try {
+        data = await streamAgent({
+          ...request,
+          onToken: (chunk) => patch(id, (message) => ({ answer: message.answer + chunk, tool: null })),
+          // Text written before a lookup is only the model thinking aloud.
+          onTool: (name) => patch(id, { tool: name, answer: "" }),
+        });
+      } catch (error) {
+        // A refused request (too long, too many) is shown as it is.
+        if (error.status && error.status < 500 && error.status !== 404) throw error;
+        try {
+          data = (await chatWithAgent(request)).data;
+        } catch (fallbackError) {
+          if (fallbackError?.response?.status && fallbackError.response.status !== 404) throw fallbackError;
+          // An API without the agent at all: the rule-based endpoint.
+          setAgentOn(false);
+          const answer = await askRules(question);
+          patch(id, { ...answer, streaming: false, tool: null });
+          return;
+        }
+      }
+      if (data.threadId) setThreadId(data.threadId);
+      patch(id, { ...fromAgent(data), streaming: false, tool: null });
     } catch (error) {
-      push({ from: "bot", type: "error", answer: `Sorry, I couldn't do that just now. ${getErrorMessage(error)}` });
+      patch(id, {
+        streaming: false,
+        tool: null,
+        type: "error",
+        answer: `${t("Sorry, I couldn't do that just now.")} ${error?.response ? getErrorMessage(error) : error.message || ""}`.trim(),
+      });
     } finally {
       setBusy(false);
+    }
+  };
+
+  /** The shopper's answer to a confirmation the agent is waiting for. */
+  const decide = async (message, approve) => {
+    patch(message.id, { decision: "busy" });
+    try {
+      const { data } = await resumeAgent({ threadId, approve });
+      patch(message.id, { decision: approve ? "approved" : "rejected" });
+      if (approve && message.pendingAction?.orderId && data.orders?.some((order) => order._id === message.pendingAction.orderId && order.status === "cancelled")) {
+        markCancelled(message.pendingAction.orderId);
+      }
+      push(fromAgent(data));
+    } catch (error) {
+      // Nothing is pending any more (e.g. the server restarted): say so.
+      patch(message.id, { decision: error?.response?.status === 400 || error?.response?.status === 404 ? "expired" : undefined });
+      push({ from: "bot", type: "error", answer: `${t("Sorry, I couldn't do that just now.")} ${getErrorMessage(error)}` });
     }
   };
 
@@ -410,13 +644,7 @@ const ShoppingAssistant = () => {
   const handleCancel = async (order) => {
     try {
       await cancelOrder(order._id, "Cancelled by customer from chat");
-      setMessages((current) =>
-        current.map((message) =>
-          message.orders
-            ? { ...message, orders: message.orders.map((item) => (item._id === order._id ? { ...item, status: "cancelled", cancellable: false, expectedBy: null } : item)) }
-            : message
-        )
-      );
+      markCancelled(order._id);
       push({
         from: "bot",
         type: "text",
@@ -495,11 +723,26 @@ const ShoppingAssistant = () => {
               </span>
               <div className="min-w-0 flex-1">
                 <p className="text-[0.9375rem] font-semibold leading-tight">Planet Zone help</p>
-                <p className="flex items-center gap-1 text-[0.6875rem] opacity-85" title="Answers come from our catalogue, your account and store rules. No AI service is used.">
-                  <Info size={11} /> {isLoggedIn ? `Signed in as ${user?.firstName || "you"}` : "Products, orders & delivery"}
+                <p
+                  className="flex items-center gap-1 text-[0.6875rem] opacity-85"
+                  title={
+                    agentOn
+                      ? t("An AI agent answers using our catalogue, your account and store rules. It never invents prices or orders.")
+                      : t("Answers come from our catalogue, your account and store rules.")
+                  }
+                >
+                  {agentOn ? <Sparkles size={11} /> : <Info size={11} />}
+                  {agentOn ? `${t("AI agent")} · ` : ""}
+                  {isLoggedIn ? `${t("Signed in as")} ${user?.firstName || t("you")}` : t("Products, orders & delivery")}
                 </p>
               </div>
-              <button type="button" onClick={() => setMessages([welcome(user?.firstName)])} aria-label="Start over" title="Start over" className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-white/15">
+              <button
+                type="button"
+                onClick={() => {
+                  setMessages([welcome(user?.firstName)]);
+                  setThreadId(null);
+                }}
+                aria-label="Start over" title="Start over" className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-white/15">
                 <RotateCcw size={15} />
               </button>
               <button type="button" onClick={close} aria-label="Close the assistant" className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-white/15">
@@ -516,13 +759,17 @@ const ShoppingAssistant = () => {
                   </div>
                 ) : (
                   <motion.div key={message.id} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className="max-w-[95%]">
+                    {message.streaming && !message.answer ? (
+                      <AgentWorking tool={message.tool} />
+                    ) : (
                     <div
                       className={cn(
                         "rounded-2xl rounded-bl-md border px-3.5 py-2.5 text-[0.875rem] leading-relaxed",
                         message.type === "error" ? "border-status-critical bg-status-critical-bg text-content" : "border-line-subtle bg-surface text-content"
                       )}
                     >
-                      <p>{message.answer}</p>
+                      <RichText text={message.answer} />
+                      {message.streaming && <span className="ml-0.5 inline-block h-3.5 w-1.5 translate-y-0.5 animate-pulse rounded-sm bg-accent" aria-hidden="true" />}
                       {message.note && <p className="mt-1.5 rounded-lg bg-status-warning-bg px-2.5 py-1.5 text-[0.8125rem] text-content-secondary">{message.note}</p>}
                       <Understood understood={message.understood} />
                       {(message.source || message.link) && (
@@ -542,10 +789,15 @@ const ShoppingAssistant = () => {
                           onClick={close}
                           className="mt-2.5 inline-flex items-center gap-1.5 rounded-full bg-accent px-4 py-2 text-[0.8125rem] font-semibold text-accent-on"
                         >
-                          <LogIn size={14} /> Sign in
+                          <LogIn size={14} /> {t("Sign in")}
                         </Link>
                       )}
                     </div>
+                    )}
+
+                    {message.pendingAction && (
+                      <PendingAction action={message.pendingAction} state={message.decision} onDecide={(approve) => decide(message, approve)} />
+                    )}
 
                     {message.orders?.length > 0 && (
                       <div className="mt-2 space-y-2">
@@ -597,11 +849,16 @@ const ShoppingAssistant = () => {
                         ))}
                       </div>
                     )}
-                    {message.at && <p className="mt-1 pl-1 text-[0.625rem] text-content-disabled">{new Date(message.at).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}</p>}
+                    {message.at && !message.streaming && (
+                      <p className="mt-1 flex items-center gap-1.5 pl-1 text-[0.625rem] text-content-disabled">
+                        {new Date(message.at).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}
+                        <EngineBadge engine={message.engine} toolCalls={message.toolCalls} />
+                      </p>
+                    )}
                   </motion.div>
                 )
               )}
-              {busy && <TypingDots />}
+              {busy && !messages.some((message) => message.streaming) && <TypingDots />}
             </div>
 
             {/* Quick actions */}
@@ -640,9 +897,9 @@ const ShoppingAssistant = () => {
                 id="assistant-input"
                 ref={inputRef}
                 value={input}
-                maxLength={200}
+                maxLength={500}
                 onChange={(event) => setInput(event.target.value)}
-                placeholder="Ask about products or your orders…"
+                placeholder={t("Ask about products or your orders…")}
                 autoComplete="off"
                 className="h-11 flex-1 rounded-full bg-surface-sunken px-4 text-[0.875rem] text-content outline-none ring-accent placeholder:text-content-muted focus:ring-2"
               />

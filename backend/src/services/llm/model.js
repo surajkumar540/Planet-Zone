@@ -6,12 +6,13 @@ const logger = require("../../core/logger");
  * Chat model factory for the agent. One builder per provider; everything else
  * in the app asks `getChatModel()` and never imports a provider package.
  *
- * Both providers have a free tier: Groq (Llama 3.3 70B, very fast) and Google
+ * Both providers have a free tier: Groq (GPT-OSS 120B, very fast) and Google
  * Gemini (Flash). Keys are read from the validated env only.
  */
 
 const DEFAULT_MODELS = {
-  groq: "llama-3.3-70b-versatile",
+  // Llama 3.3 70B was retired on Groq; GPT-OSS 120B is its strongest tool-calling model.
+  groq: "openai/gpt-oss-120b",
   gemini: "gemini-2.5-flash",
 };
 

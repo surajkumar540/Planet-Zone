@@ -5,10 +5,14 @@ const { uuid } = require("../../utils/schemas");
 // questions, and long inputs are mostly attempts to bury instructions.
 const MAX_MESSAGE = 500;
 
-/** Bag lines from the browser: identity and quantity only, priced by the server. */
+/**
+ * Bag lines from the browser, in the same shape checkout sends (toOrderCart):
+ * identity and quantity only. The server prices them.
+ */
 const cartLine = z.object({
-  product: uuid,
+  _id: uuid,
   variantSku: z.string().trim().max(80).optional(),
+  variantId: z.string().trim().max(80).optional(),
   designId: uuid.optional(),
   qty: z.coerce.number().int().min(1).max(99),
 });

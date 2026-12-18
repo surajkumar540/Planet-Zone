@@ -1,5 +1,5 @@
 /**
- * Agent evals: `npm run eval:agent` (options: --only=id,id  --delay=ms  --json).
+ * Agent evals: `npm run eval:agent` (options: --only=id,id  --rpm=10  --delay=ms  --json).
  *
  * Runs ~20 realistic conversations through the real agent (same code path as
  * POST /agent/chat and /agent/resume) against this database, and scores:
@@ -13,11 +13,26 @@
  * removes all of it at the end (orders are cancelled first, so stock returns).
  * Needs LLM_PROVIDER and a key in backend/.env; without them every answer
  * comes from the rules engine and tool selection isn't scored.
+ *
+ * Never sends email. Placing and cancelling the test orders would normally
+ * email the customer, so the SMTP credentials are blanked for this process
+ * before any module reads the config (dotenv never overrides a variable that
+ * is already set), the run aborts if mail still looks configured, and the
+ * test address uses the reserved .invalid domain, which can't be delivered.
  */
+process.env.MAIL_USERNAME = "";
+process.env.MAIL_PASSWORD = "";
+
 const fs = require("fs");
 const path = require("path");
 
 const env = require("../config/env");
+const { isConfigured: mailConfigured } = require("../services/mail/transporter");
+
+if (mailConfigured()) {
+  process.stderr.write("Refusing to run: mail is configured, and the eval must never send email.\n");
+  process.exit(1);
+}
 const prisma = require("../db/client");
 const logger = require("../core/logger");
 const { hashPassword } = require("../modules/auth/auth.service");
@@ -32,14 +47,18 @@ const args = Object.fromEntries(
     return [key, value];
   })
 );
-// Free tiers limit requests per minute; a short pause keeps runs reliable.
-const DELAY_MS = Number(args.delay ?? (env.LLM_PROVIDER === "gemini" ? 7000 : 2500));
+// Free tiers limit model requests per minute (Groq's free gpt-oss-120b: 10).
+// After each case the run waits long enough for the calls it just made, so a
+// rate limit never turns a case into a rules fallback.
+const RPM = Number(args.rpm ?? 10);
+const DELAY_MS = Number(args.delay ?? 1000);
+const pauseFor = (llmCalls) => Math.max(DELAY_MS, Math.ceil((llmCalls * 60000) / RPM));
 const ONLY = args.only ? args.only.split(",") : null;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const DEVANAGARI = /[ऀ-ॿ]/;
 const SIGN_IN = /sign[\s-]?in|log[\s-]?in|साइन|लॉग/i;
-const NEGATIVE = /\b(not|no|don't|do not|doesn't|couldn't|could not|isn't|unavailable|sorry|unfortunately)\b|नहीं/i;
+const NEGATIVE = /\b(not|no|don['’]t|do not|doesn['’]t|couldn['’]t|could not|isn['’]t|unavailable|sorry|unfortunately)\b|नहीं/i;
 
 /**
  * Each case: `turns` (messages, or { resume }), who asks, the tools a good
@@ -151,7 +170,7 @@ const buildCases = (fx) => [
     id: "cart",
     name: "Logged-in bag total",
     turns: ["What's in my bag and what's the total?"],
-    cart: (fixtures) => [{ product: fixtures.product.id, qty: 2 }],
+    cart: (fixtures) => [{ _id: fixtures.product.id, qty: 2 }],
     tools: [["get_cart"]],
     check: (r) => Boolean(r.cart?.items?.length),
   },
@@ -210,7 +229,8 @@ const buildCases = (fx) => [
 
 /* --------------------------------- fixtures --------------------------------- */
 
-const EMAIL = "agent.eval@example.com";
+// RFC 2606 reserves .invalid: no message to it can ever be delivered.
+const EMAIL = "eval.shopper@planet-zone.invalid";
 const ADDRESS = { fullName: "Eval Shopper", phoneNo: 9999999999, state: "Delhi", address: "1 Eval Street", city: "Delhi", pinCode: 110001 };
 
 const setUp = async () => {
@@ -271,7 +291,8 @@ const runCase = async (testCase, fixtures) => {
         : await agent.resume({ threadId, approve: turn.resume, auth });
     threadId = result.threadId || threadId;
     steps.push(result);
-    if (typeof turn !== "string" || testCase.turns.length > 1) await sleep(DELAY_MS / 2);
+    // Multi-turn cases (cancel → confirm) wait between turns too.
+    if (testCase.turns.length > 1) await sleep(pauseFor(result.usage?.calls || 0));
   }
   const last = steps[steps.length - 1];
   const calls = steps.flatMap((step) => step.toolCalls || []);
@@ -297,6 +318,7 @@ const runCase = async (testCase, fixtures) => {
     fallbackReason: steps.find((step) => step.fallbackReason)?.fallbackReason || "",
     ms: Date.now() - started,
     tokens,
+    lastCalls: last.usage?.calls || 0,
     reply: last.reply,
   };
 };
@@ -352,7 +374,7 @@ const main = async () => {
       }
       rows.push(row);
       process.stdout.write(`${row.pass ? "pass" : "FAIL"}  ${row.ms} ms\n`);
-      await sleep(DELAY_MS);
+      await sleep(pauseFor(row.lastCalls || 0));
     }
   } finally {
     await cleanUp();

@@ -349,6 +349,7 @@ const runCase = async (testCase, fixtures) => {
     // The agent's own time per turn; rate-limit waits are not counted.
     ms: steps.reduce((sum, step) => sum + (step.ms || 0), 0),
     tokens,
+    models: [...new Set(steps.flatMap((step) => step.usage?.models || []))],
     reply: last.reply,
   };
 };
@@ -428,10 +429,13 @@ const main = async () => {
     avgLatencyMs: Math.round(rows.reduce((sum, row) => sum + row.ms, 0) / Math.max(rows.length, 1)),
     p95LatencyMs: [...rows].map((row) => row.ms).sort((a, b) => a - b)[Math.max(0, Math.ceil(rows.length * 0.95) - 1)] || 0,
     totalTokens: rows.reduce((sum, row) => sum + row.tokens, 0),
+    // Which models really answered (a fallback model may have stepped in).
+    modelsUsed: [...new Set(rows.flatMap((row) => row.models || []))],
     ranAt: new Date().toISOString(),
   };
 
   console.log(`\nModel:                   ${summary.provider}/${summary.model || "-"}`);
+  console.log(`Models that answered:    ${summary.modelsUsed.join(", ") || "-"}`);
   console.log(`Passed:                  ${summary.passed}/${summary.cases}`);
   console.log(`Tool-selection accuracy: ${summary.toolSelectionAccuracy === null ? "n/a (agent off)" : `${summary.toolSelectionAccuracy}% (${scored.filter((row) => row.toolOk).length}/${scored.length})`}`);
   console.log(`Behaviour checks:        ${summary.behaviourPassRate}%`);

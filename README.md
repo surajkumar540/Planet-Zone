@@ -1,6 +1,6 @@
 # 🌿 Planet Zone
 
-**A full-stack online store with a customer storefront, a smart shopping assistant, free on-server AI search, and an admin dashboard.**
+**A full-stack online store with a customer storefront, an agentic AI shopping assistant (LangChain.js + LangGraph.js), free on-server AI search, and an admin dashboard.**
 
 [![Live site](https://img.shields.io/badge/Live%20site-frontend--blush--sigma--98.vercel.app-16a34a?style=for-the-badge&logo=vercel)](https://frontend-blush-sigma-98.vercel.app)
 [![API](https://img.shields.io/badge/API-planet--zone--api.onrender.com-4338ca?style=for-the-badge&logo=render)](https://planet-zone-api.onrender.com/health)
@@ -37,12 +37,18 @@
 - Drag, resize, rotate with centre snapping, layers, lock, mirror, **undo/redo** and keyboard shortcuts; ready-made ideas to start from; the draft survives a refresh.
 - Clear pricing (₹399 shirt + ₹147 per printed side, GST included), checked again by the server; saved designs to reopen; staff download **print-ready PNGs** (2400 × 3200) from the order page.
 
-### 🤖 Smart shopping and free AI
-All of it runs on our own server or in the browser: **no paid AI API and no API keys**.
-- **"Ask me" shopping assistant** (floating chat):
-  - finds products from plain questions such as "watches under 5000", "Apple phones between 50k and 1 lakh" or "cheapest women's shoes"
-  - **tracks your orders**, cancels an order that isn't packed yet, and shows your bag and wishlist
-  - answers delivery, payment and returns questions from the store's real settings
+### 🧠 Agentic AI shopping assistant
+The "Ask me" chat is an **AI agent built with LangChain.js and LangGraph.js**. It runs on a free Groq or Gemini key, streams its replies, and falls back to a rule-based assistant so the chat never breaks. [How it works ↓](#-how-the-ai-agent-works)
+- Understands plain questions in **8 Indian languages** and Hinglish: "watches under 5000", "मुझे 2000 से कम के जूते दिखाओ", "koi accha lipstick dikhao".
+- **Calls real tools** for every fact: product search (by meaning or keyword), product details, store policy, your orders, order tracking, your bag and your wishlist. It never invents a product, price or order.
+- **Human in the loop**: asking it to cancel an order pauses the agent (LangGraph `interrupt()`) until you press **Confirm** or **Keep order**.
+- **Remembers the conversation** (LangGraph checkpointer in Postgres); each conversation belongs to one account.
+- **Guardrails**: prompt-injection and off-topic checks before the model, tool output marked as untrusted data, input limits, rate limits.
+- **Evals**: `npm run eval:agent` scores 22 conversations on tool choice and behaviour.
+- Each reply shows an **AI agent** or **Basic** badge, so you can always see which engine answered.
+
+### 🤖 Smart shopping and free local AI
+Search and recommendations run on our own server or in the browser, with **no paid AI API**.
 - **AI search by meaning**: a local `all-MiniLM-L6-v2` model, so "stuff for cooking dinner" finds a wok, spatula and cooking oil even with no matching words.
 - **AI photo search**: a local `CLIP` model; snap or upload a photo and see visually similar products with a % match.
 - **Recommendations**:
@@ -87,9 +93,56 @@ All of it runs on our own server or in the browser: **no paid AI API and no API 
 |---|---|
 | **Frontend** | React 18, Vite, React Router, Redux Toolkit, Tailwind CSS, Ant Design, Framer Motion, Recharts, lucide-react |
 | **Backend** | Node.js, Express, Prisma ORM, PostgreSQL (Neon), Zod, JWT, Nodemailer, Razorpay, Winston |
+| **Agentic AI** | LangChain.js, LangGraph.js, Groq (`gpt-oss-120b`) / Google Gemini, LangSmith (tracing) |
 | **AI (free, local)** | Transformers.js (ONNX Runtime): `all-MiniLM-L6-v2` (meaning) and `CLIP ViT-B/32` (photos) |
 | **Images** | sharp (resize + WebP), disk and browser cache |
 | **Hosting** | Vercel (website), Render (API), Neon (database) |
+
+## 🧠 How the AI agent works
+
+The assistant is a **LangGraph `StateGraph`**, not a one-line prebuilt agent:
+
+```mermaid
+flowchart LR
+  S([Shopper message]) --> G{guard}
+  G -- "injection / off-topic" --> R[Polite refusal] --> E([Reply])
+  G -- ok --> A["agent<br/>LLM + bound tools"]
+  A -- tool calls --> T["tools<br/>ToolNode"]
+  T --> A
+  A -- answer --> E
+  A -- "over 5 tool rounds" --> F["finalize<br/>answer without tools"] --> E
+  T -. "cancel_order: interrupt()" .-> P[["Paused: Confirm / Keep order"]]
+  P -. "POST /agent/resume" .-> T
+  A -. "no key, timeout or error" .-> RB["Rule-based assistant"] --> E
+```
+
+| Tool | What it does | Signed in only |
+|---|---|:-:|
+| `search_products` | Search by meaning (local MiniLM) or keyword, with category, brand, price range and sort | |
+| `get_product_details` | Description, options, stock, rating, recent reviews | |
+| `get_store_policy` | Delivery, payment, returns, cancellation, from the live store settings | |
+| `get_my_orders` / `track_order` | Your recent orders and where one is | ✓ |
+| `get_cart` / `get_wishlist` | Your bag (priced by the server) and saved items | ✓ |
+| `cancel_order` | Asks to cancel; **pauses for your confirmation** (human in the loop) | ✓ |
+
+**How it stays safe and correct**
+- Every tool calls the store's existing services (pricing, orders, search), so the agent follows the same rules as checkout.
+- Your identity comes only from your login token. The model can't choose whose orders to read.
+- Tool output is wrapped as untrusted data, so instructions hidden in product text or reviews are ignored.
+- Product and order cards come from tool results, never from the model's text.
+- If the model is rate-limited or down, the next model in `LLM_FALLBACK_MODELS` answers (LangChain `withFallbacks`). Only if all of them fail, or time runs out, does the rule-based assistant answer, and the reply says so (`engine: "rules"`).
+
+**API**
+```
+POST /api/agent/chat    { message, threadId?, cart? }  → { reply, threadId, engine, products, orders, pendingAction?, toolCalls }
+POST /api/agent/stream  same body, answered as server-sent events (the reply types out live)
+POST /api/agent/resume  { threadId, approve }           → confirms or refuses a pending cancellation
+GET  /api/agent/status  provider, model, memory and tools (no secrets)
+```
+
+**Evaluation** (`npm run eval:agent`): 22 scripted conversations against the real database. Each case checks the tools the agent picked and what it did: budget respected, Hindi in, Hindi out, guests asked to sign in, cancel approved and rejected, injection and off-topic refused, no invented products.
+
+<!-- EVAL_RESULTS -->
 
 ## 📁 Folders
 
@@ -97,8 +150,9 @@ All of it runs on our own server or in the browser: **no paid AI API and no API 
 Planet-Zone/
 ├── backend/            API: Express + Prisma + PostgreSQL
 │   ├── prisma/             database schema and migrations
-│   ├── src/modules/        features (auth, product, order, smart, analytics, …)
-│   ├── src/services/       pricing, mail, AI, image optimiser, …
+│   ├── src/modules/        features (auth, product, order, agent, smart, analytics, …)
+│   ├── src/modules/agent/  the LangGraph agent: graph, tools, guard, memory
+│   ├── src/services/       pricing, mail, LLM, local AI, image optimiser, …
 │   └── data/               seed users and natural-product data
 ├── frontend/           Website: React + Vite + Tailwind
 │   └── src/features/       store (shop) and admin (dashboard)
@@ -141,6 +195,13 @@ npm run dev
 | `GOOGLE_CLIENT_ID` | Google sign-in (OAuth "Web application" client ID) |
 | `RAZORPAY_KEY_ID`, `RAZORPAY_SECRET` | Online payments (optional; cash on delivery works without them) |
 | `AI_FEATURES` | `on` / `off`: local AI search (needs about 1 GB of memory) |
+| `LLM_PROVIDER` | `groq` / `gemini` / `off`: the AI agent's model provider (`off` = rule-based assistant only) |
+| `GROQ_API_KEY`, `GOOGLE_API_KEY` | Free key for the chosen provider ([Groq](https://console.groq.com/keys), [Gemini](https://aistudio.google.com/apikey)) |
+| `LLM_MODEL` | Optional model override (defaults: `openai/gpt-oss-120b`, `gemini-2.5-flash`) |
+| `LLM_FALLBACK_MODELS` | Backup models tried in order when the main one is rate-limited, e.g. `groq:openai/gpt-oss-20b,gemini:gemini-2.5-flash` |
+| `LLM_TIMEOUT_MS` | Time budget for one agent answer before the rules take over (default 20000) |
+| `AGENT_MEMORY` | `memory` (this process) or `postgres` (conversations kept in the `agent_memory` schema) |
+| `LANGSMITH_TRACING`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT` | Optional LangSmith tracing of every agent run |
 
 The website needs one setting, `VITE_PUBLIC_URL`, set to the API address (leave it empty locally).
 
@@ -155,10 +216,11 @@ The website needs one setting, `VITE_PUBLIC_URL`, set to the API address (leave 
 | `npm run db:migrate` | Applies database migrations |
 | `npm run db:seed` | **Wipes the database**, then adds seed users and products |
 | `npm run images:warm --prefix backend` | Pre-shrinks every product photo |
+| `npm run eval:agent --prefix backend` | Scores the AI agent on 22 conversations (never sends email) |
 
 ## ☁️ Deployment
 
-- **API → Render**: `render.yaml` at the repo root. Render → New → Blueprint → pick this repo, then fill in `DATABASE_URL`, `CORS_ORIGINS` / `APP_URL` (your Vercel address), the mail settings and `GOOGLE_CLIENT_ID`. The free plan runs with `AI_FEATURES=off` (512 MB memory), and normal search still works.
+- **API → Render**: `render.yaml` at the repo root. Render → New → Blueprint → pick this repo, then fill in `DATABASE_URL`, `CORS_ORIGINS` / `APP_URL` (your Vercel address), the mail settings, `GOOGLE_CLIENT_ID` and `GROQ_API_KEY` (optional `LANGSMITH_API_KEY`). The free plan runs with `AI_FEATURES=off` (512 MB memory), and normal search still works.
 - **Website → Vercel**: Root Directory `frontend`, with the environment variable `VITE_PUBLIC_URL` set to the Render address.
 - **Google sign-in**: in Google Cloud, add the local and live website addresses under "Authorized JavaScript origins".
 

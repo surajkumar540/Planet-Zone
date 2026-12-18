@@ -50,6 +50,10 @@ const envSchema = z.object({
   GOOGLE_API_KEY: z.string().trim().optional().default(""),
   // Empty picks the provider default (see services/llm/model.js).
   LLM_MODEL: z.string().trim().optional().default(""),
+  // Backup models tried in order when the main one is rate-limited or down,
+  // as "provider:model" pairs, e.g. "groq:openai/gpt-oss-20b,gemini:gemini-2.5-flash".
+  // Each model has its own free-tier quota. Empty = no backups.
+  LLM_FALLBACK_MODELS: z.string().trim().optional().default(""),
   // Budget for one whole agent turn (all model and tool calls).
   LLM_TIMEOUT_MS: z.coerce.number().int().min(2000).max(120000).default(20000),
   // Conversation memory: "postgres" keeps threads in DATABASE_URL (schema

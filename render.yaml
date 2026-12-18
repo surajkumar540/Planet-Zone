@@ -48,6 +48,10 @@ services:
         sync: false
       - key: GOOGLE_API_KEY
         sync: false
+      # Groq's free tier allows 100 requests a day per model, so two more
+      # models answer when the first is used up (then the rules).
+      - key: LLM_FALLBACK_MODELS
+        value: groq:openai/gpt-oss-20b,groq:qwen/qwen3.8-27b
       # Keep conversations in Postgres (schema agent_memory): the free plan
       # restarts often, and in-process memory would be lost.
       - key: AGENT_MEMORY

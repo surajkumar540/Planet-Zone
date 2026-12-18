@@ -50,8 +50,12 @@ const promptFor = (config) => {
   return new SystemMessage(systemPrompt({ signedIn: Boolean(auth), firstName, today }));
 };
 
-const buildGraph = ({ model, checkpointer }) => {
-  const withTools = model.bindTools(TOOLS);
+/**
+ * `agentModel` has the tools bound; `finalModel` answers without tools. Both
+ * may be fallback chains (services/llm/model.js withFallbacks).
+ */
+const buildGraph = ({ agentModel, finalModel, checkpointer }) => {
+  const withTools = agentModel;
 
   const guard = (state) => {
     const verdict = checkInput(lastHuman(state.messages)?.content);
@@ -70,7 +74,7 @@ const buildGraph = ({ model, checkpointer }) => {
     const skipped = (last.tool_calls || []).map(
       (call) => new ToolMessage({ tool_call_id: call.id, name: call.name, content: "Skipped: lookup limit reached." })
     );
-    const response = await model.invoke(
+    const response = await finalModel.invoke(
       [promptFor(config), ...recentHistory([...state.messages, ...skipped]), new HumanMessage(`(Note from the app, not the shopper) ${FINALIZE_PROMPT}`)],
       config
     );

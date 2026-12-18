@@ -7,11 +7,11 @@ const logger = require("../../core/logger");
 const AppError = require("../../core/AppError");
 const prisma = require("../../db/client");
 const smart = require("../smart/smart.service");
-const { getChatModel, llmStatus, UsageTracker } = require("../../services/llm/model");
+const { getChatModel, withFallbacks, llmStatus, UsageTracker } = require("../../services/llm/model");
 const { getMemory, ownerKey } = require("./memory");
 const { buildGraph, RECURSION_LIMIT } = require("./graph");
 const { SUGGESTIONS, checkInput } = require("./guard");
-const { TOOL_NAMES } = require("./tools");
+const { TOOLS, TOOL_NAMES } = require("./tools");
 
 /**
  * The agentic assistant: runs the LangGraph agent and shapes its result for
@@ -23,7 +23,13 @@ const { TOOL_NAMES } = require("./tools");
 let graphPromise = null;
 const getGraph = () => {
   if (!graphPromise) {
-    graphPromise = getMemory().then(({ saver }) => buildGraph({ model: getChatModel(), checkpointer: saver }));
+    graphPromise = getMemory().then(({ saver }) =>
+      buildGraph({
+        agentModel: withFallbacks((model) => model.bindTools(TOOLS)),
+        finalModel: withFallbacks(),
+        checkpointer: saver,
+      })
+    );
   }
   return graphPromise;
 };

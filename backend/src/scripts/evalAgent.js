@@ -1,5 +1,6 @@
 /**
- * Agent evals: `npm run eval:agent` (options: --only=id,id  --rpm=10  --delay=ms  --json).
+ * Agent evals: `npm run eval:agent` (options: --only=id,id  --rpm=10  --tpm=8000  --delay=ms  --json).
+ * `npm run eval:agent -- --cleanup` only removes test data a stopped run left behind.
  *
  * Runs ~20 realistic conversations through the real agent (same code path as
  * POST /agent/chat and /agent/resume) against this database, and scores:
@@ -47,12 +48,15 @@ const args = Object.fromEntries(
     return [key, value];
   })
 );
-// Free tiers limit model requests per minute (Groq's free gpt-oss-120b: 10).
-// After each case the run waits long enough for the calls it just made, so a
-// rate limit never turns a case into a rules fallback.
+// Free tiers limit requests AND tokens per minute (Groq's free gpt-oss-120b:
+// 10 requests, 8000 tokens). After each case the run waits long enough for
+// the calls and tokens it just used, so a rate limit never turns a case into a
+// rules fallback.
 const RPM = Number(args.rpm ?? 10);
+const TPM = Number(args.tpm ?? 8000);
 const DELAY_MS = Number(args.delay ?? 1000);
-const pauseFor = (llmCalls) => Math.max(DELAY_MS, Math.ceil((llmCalls * 60000) / RPM));
+const pauseFor = (usage = {}) =>
+  Math.max(DELAY_MS, Math.ceil(((usage.calls || 0) * 60000) / RPM), Math.ceil(((usage.totalTokens || 0) * 60000) / TPM));
 const ONLY = args.only ? args.only.split(",") : null;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -292,7 +296,7 @@ const runCase = async (testCase, fixtures) => {
     threadId = result.threadId || threadId;
     steps.push(result);
     // Multi-turn cases (cancel → confirm) wait between turns too.
-    if (testCase.turns.length > 1) await sleep(pauseFor(result.usage?.calls || 0));
+    if (testCase.turns.length > 1) await sleep(pauseFor(result.usage));
   }
   const last = steps[steps.length - 1];
   const calls = steps.flatMap((step) => step.toolCalls || []);
@@ -318,7 +322,7 @@ const runCase = async (testCase, fixtures) => {
     fallbackReason: steps.find((step) => step.fallbackReason)?.fallbackReason || "",
     ms: Date.now() - started,
     tokens,
-    lastCalls: last.usage?.calls || 0,
+    lastUsage: last.usage || {},
     reply: last.reply,
   };
 };
@@ -353,6 +357,11 @@ const printTable = (rows) => {
 };
 
 const main = async () => {
+  if (args.cleanup) {
+    await cleanUp();
+    console.log("Removed any eval test data.");
+    return;
+  }
   const model = getChatModel();
   if (!model) {
     console.log(`\nThe agent is off (LLM_PROVIDER=${env.LLM_PROVIDER}${env.LLM_PROVIDER !== "off" ? ", key missing" : ""}).`);
@@ -374,7 +383,7 @@ const main = async () => {
       }
       rows.push(row);
       process.stdout.write(`${row.pass ? "pass" : "FAIL"}  ${row.ms} ms\n`);
-      await sleep(pauseFor(row.lastCalls || 0));
+      await sleep(pauseFor(row.lastUsage));
     }
   } finally {
     await cleanUp();

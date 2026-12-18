@@ -40,3 +40,22 @@ services:
         sync: false
       - key: RAZORPAY_SECRET
         sync: false
+      # AI shopping agent (LangGraph). Without a key the chat answers with
+      # the rule-based assistant, so the site never breaks.
+      - key: LLM_PROVIDER
+        value: groq
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GOOGLE_API_KEY
+        sync: false
+      # Keep conversations in Postgres (schema agent_memory): the free plan
+      # restarts often, and in-process memory would be lost.
+      - key: AGENT_MEMORY
+        value: postgres
+      # LangSmith tracing turns on only when LANGSMITH_API_KEY is set.
+      - key: LANGSMITH_TRACING
+        value: "true"
+      - key: LANGSMITH_PROJECT
+        value: planet-zone
+      - key: LANGSMITH_API_KEY
+        sync: false

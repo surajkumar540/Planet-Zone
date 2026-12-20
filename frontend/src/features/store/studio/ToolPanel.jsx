@@ -283,7 +283,6 @@ const TextTab = ({ designer, dark, textRef }) => {
 const ArtTab = ({ designer, dark }) => {
   const { selected, updateLayer, addLayer } = designer;
   const art = selected?.type === "art" ? selected : null;
-  const ink = inkFor(dark);
   return (
     <div className="space-y-5">
       <Section title="Artwork">

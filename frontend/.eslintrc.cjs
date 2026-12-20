@@ -10,6 +10,9 @@ module.exports = {
   settings: { react: { version: '18.2' } },
   plugins: ['react-refresh'],
   rules: {
-    'react-refresh/only-export-components': 'warn',
+    // The project does not use PropTypes.
+    'react/prop-types': 'off',
+    // Only affects hot reload in dev; providers and their hooks live together here.
+    'react-refresh/only-export-components': 'off',
   },
 }

@@ -117,6 +117,7 @@ const SYNONYMS = [
 const STOPWORDS = new Set(
   ("a an the i im i'm me my we you your show find get give want need looking look for search some any any? of in on with " +
     "and or to is are be can could would please pls plz under below above over less more than within upto up between " +
+    "ke andar kam niche tak dikhao dikha batao koi mujhe chahiye " +
     "from around about budget price priced cost costs rs inr rupees cheap cheapest best top rated good nice new latest " +
     "buy something thing things items item products product stock available in-stock deal deals sale offer offers discount " +
     "men mens man male women womens woman ladies female what which who how much many like that this those these")
@@ -143,6 +144,9 @@ const parseBudget = (q) => {
   match = q.match(new RegExp(`${AMOUNT}\\s*(?:-|–|to)\\s*${AMOUNT}`, "i"));
   if (match && /\d/.test(match[1]) && /\d/.test(match[2])) return { min: toAmount(match[1]), max: toAmount(match[2]) };
   match = q.match(new RegExp(`(?:under|below|less than|within|upto|up to|max(?:imum)?|budget(?: of| is)?|not more than|<=?)\\s*${AMOUNT}`, "i"));
+  if (match) return { max: toAmount(match[1]) };
+  // "5000 ke andar", "2000 se kam", "1000 तक": the amount comes first.
+  match = q.match(new RegExp(`${AMOUNT}\\s*(?:rupees|rupaye|rs|रुपये|रुपए)?\\s*(?:ke andar|k andar|se kam|se niche|tak\\b|के अंदर|से कम|तक)`, "i"));
   if (match) return { max: toAmount(match[1]) };
   match = q.match(new RegExp(`(?:above|over|more than|at least|min(?:imum)?|>=?)\\s*${AMOUNT}`, "i"));
   if (match) return { min: toAmount(match[1]) };
@@ -567,17 +571,21 @@ const assistant = async (rawQuery, { userId } = {}) => {
     if (products.length) note = `Nothing is described as "${keywords.join(" ")}", so here are the best matches for the rest of your request.`;
   }
 
+  // Nothing in budget: show in-stock items close to it (within 50%), or say what the nearest costs.
+  let nearestPrice = null;
   if (!products.length && budget) {
-    // Be honest: nothing in budget, so show the closest prices instead.
-    const nearest = await findProducts({ ...base, ...(strict ? keywordFilter : {}) }, {
-      take: 6,
+    const beyond = budget.max ? { gt: budget.max } : { lt: budget.min };
+    const nearest = await findProducts({ ...base, ...(strict ? keywordFilter : {}), ...IN_STOCK, totalPrice: beyond }, {
+      take: 3,
       orderBy: { totalPrice: budget.max ? "asc" : "desc" },
     });
-    if (nearest.length) {
-      products = nearest;
+    products = nearest.filter((product) => (budget.max ? product.totalPrice <= budget.max * 1.5 : product.totalPrice >= budget.min / 1.5));
+    if (products.length) {
       note = budget.max
-        ? `Nothing matches under ${formatRupees(budget.max)}. The most affordable options start at ${formatRupees(nearest[0].totalPrice)}.`
+        ? `Nothing matches under ${formatRupees(budget.max)}. The closest start at ${formatRupees(products[0].totalPrice)}.`
         : `Nothing matches above ${formatRupees(budget.min)}. These are the closest.`;
+    } else if (nearest.length) {
+      nearestPrice = nearest[0].totalPrice;
     }
   }
 
@@ -597,7 +605,9 @@ const assistant = async (rawQuery, { userId } = {}) => {
       type: "products",
       products: [],
       understood,
-      answer: "I couldn't find anything matching that in our catalogue. Try a broader word (like \"shoes\" or \"watch\") or a different budget.",
+      answer: nearestPrice
+        ? `Nothing in stock is within or near that budget. The nearest match costs ${formatRupees(nearestPrice)}.`
+        : "I couldn't find anything matching that in our catalogue. Try a broader word (like \"shoes\" or \"watch\") or a different budget.",
       suggestions: HELP.suggestions,
     };
   }

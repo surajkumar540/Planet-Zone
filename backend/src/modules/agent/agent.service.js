@@ -12,6 +12,7 @@ const { getMemory, ownerKey } = require("./memory");
 const { buildGraph, RECURSION_LIMIT } = require("./graph");
 const { SUGGESTIONS, checkInput } = require("./guard");
 const { TOOLS, TOOL_NAMES } = require("./tools");
+const { languageOf, lastShopperText, CANCEL } = require("./language");
 
 /**
  * The agentic assistant: runs the LangGraph agent and shapes its result for
@@ -254,10 +255,11 @@ const resume = async ({ threadId, approve, auth }) => {
     const snapshot = await graph.getState(config);
     const turn = collectTurn(snapshot.values.messages || []);
     const order = turn.orders[0];
+    const language = languageOf(lastShopperText(snapshot.values.messages));
     const reply = order
       ? order.status === "cancelled"
-        ? `Done: order ${order.orderNumber} is cancelled.`
-        : `Order ${order.orderNumber} was not cancelled. It ${order.statusText}.`
+        ? CANCEL[language].cancelled(order.orderNumber)
+        : CANCEL[language].kept(order.orderNumber)
       : "I couldn't finish that. Please check the order on the Your orders page.";
     await repairThread(graph, config, reply);
     return { reply, threadId, engine: "rules", fallbackReason: fallbackReason(error), orders: turn.orders, products: [], toolCalls: turn.toolCalls, usage: tracker.summary(), ms: Date.now() - started };

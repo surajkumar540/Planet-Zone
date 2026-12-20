@@ -5,6 +5,7 @@ const { AIMessage, HumanMessage, SystemMessage, ToolMessage } = require("@langch
 const { TOOLS } = require("./tools");
 const { checkInput } = require("./guard");
 const { systemPrompt, FINALIZE_PROMPT } = require("./prompt");
+const { languageOf, lastShopperText, NAMES } = require("./language");
 
 /**
  * The shopping agent as an explicit LangGraph state machine:
@@ -42,12 +43,33 @@ const recentHistory = (messages) => {
   return start > 0 ? tail.slice(start) : tail;
 };
 
+const sameText = (message) => String(message.content).toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim();
+
+/**
+ * Leaves earlier asks of the current question (and their answers) out of the
+ * prompt. Seeing its old answer, the model repeats it without calling a tool,
+ * and the reply then has no cards.
+ */
+const withoutRepeats = (messages) => {
+  const current = messages.map((message) => message._getType()).lastIndexOf("human");
+  if (current < 0) return messages;
+  const asked = sameText(messages[current]);
+  let skipping = false;
+  return messages.filter((message, index) => {
+    if (message._getType() === "human") skipping = index < current && sameText(message) === asked;
+    return !skipping;
+  });
+};
+
 const lastHuman = (messages) => [...messages].reverse().find((message) => message._getType() === "human");
 
-const promptFor = (config) => {
+const promptFor = (config, messages) => {
   const { auth, firstName } = config?.configurable || {};
   const today = new Date().toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "long", year: "numeric" });
-  return new SystemMessage(systemPrompt({ signedIn: Boolean(auth), firstName, today }));
+  // Tool results are English, so the model needs telling, also after a confirmation.
+  const name = NAMES[languageOf(lastShopperText(messages))];
+  const language = name ? `\n\nThe shopper's latest message is in ${name}. Write your whole reply in ${name}.` : "";
+  return new SystemMessage(systemPrompt({ signedIn: Boolean(auth), firstName, today }) + language);
 };
 
 /**
@@ -64,7 +86,7 @@ const buildGraph = ({ agentModel, finalModel, checkpointer }) => {
   };
 
   const agent = async (state, config) => {
-    const response = await withTools.invoke([promptFor(config), ...recentHistory(state.messages)], config);
+    const response = await withTools.invoke([promptFor(config, state.messages), ...recentHistory(withoutRepeats(state.messages))], config);
     return { messages: [response], iterations: state.iterations + 1 };
   };
 
@@ -75,7 +97,7 @@ const buildGraph = ({ agentModel, finalModel, checkpointer }) => {
       (call) => new ToolMessage({ tool_call_id: call.id, name: call.name, content: "Skipped: lookup limit reached." })
     );
     const response = await finalModel.invoke(
-      [promptFor(config), ...recentHistory([...state.messages, ...skipped]), new HumanMessage(`(Note from the app, not the shopper) ${FINALIZE_PROMPT}`)],
+      [promptFor(config, state.messages), ...recentHistory([...state.messages, ...skipped]), new HumanMessage(`(Note from the app, not the shopper) ${FINALIZE_PROMPT}`)],
       config
     );
     return { messages: [...skipped, response] };
@@ -100,4 +122,4 @@ const buildGraph = ({ agentModel, finalModel, checkpointer }) => {
     .compile({ checkpointer });
 };
 
-module.exports = { buildGraph, MAX_TOOL_ROUNDS, RECURSION_LIMIT };
+module.exports = { buildGraph, withoutRepeats, MAX_TOOL_ROUNDS, RECURSION_LIMIT };

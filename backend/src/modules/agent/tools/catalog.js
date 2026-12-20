@@ -25,6 +25,9 @@ const categoryIdsFor = async (name) => {
   return [...ids];
 };
 
+/** "Close to the budget": up to this factor beyond it. */
+const NEAR = 1.5;
+
 const STOP = /^(the|and|for|with|some|any|best|good|cheap|buy|show|find|under|below|above|price|products?|items?)$/i;
 
 const searchProducts = defineTool({
@@ -91,34 +94,48 @@ const searchProducts = defineTool({
       }
     }
 
-    // Meaning search always finds something nearby. If no product within budget
-    // mentions what was asked for, but one outside it is named that, show that one.
-    let overBudget = false;
-    if (mode === "meaning" && where.totalPrice && words.length && !(await smart.findProducts({ ...where, ...keyword }, { take: 1 })).length) {
+    // Nothing asked for is within budget: show only in-stock matches close to it,
+    // or none, and say so. Meaning search always finds something nearby, so its
+    // results count only if something in budget mentions what was asked for.
+    let budgetNote = null;
+    const missed =
+      where.totalPrice &&
+      (!products.length || (mode === "meaning" && words.length && !(await smart.findProducts({ ...where, ...keyword }, { take: 1 })).length));
+    if (missed) {
       const { totalPrice, ...rest } = where;
-      const named = await smart.findProducts(
-        { ...rest, OR: words.map((word) => ({ name: { contains: word, mode: "insensitive" } })) },
-        { take: 3, orderBy: maxPrice != null ? SORTS.price_asc : SORTS.price_desc }
-      );
-      if (named.length) {
-        products = named;
-        mode = "keyword";
-        overBudget = true;
+      const inStock = { ...rest, countInStock: { gt: 0 } };
+      const mentions = words.flatMap((word) => [
+        { name: { contains: word, mode: "insensitive" } },
+        { category: { contains: word, mode: "insensitive" } },
+      ]);
+      let matches = words.length ? await smart.findProducts({ ...inStock, OR: mentions }, { take: 60 }) : [];
+      if (!matches.length && !products.length) {
+        if (narrowed) matches = await smart.findProducts(inStock, { take: 60 });
+        else matches = ((await smart.searchByMeaning(query, { where: inStock, limit: 24, minScore: 0.3 }))?.products || []);
+      }
+      if (matches.length || !products.length) {
+        const distance = (product) => (maxPrice != null && product.totalPrice > maxPrice ? product.totalPrice - maxPrice : minPrice - product.totalPrice);
+        const outside = matches
+          .filter((product) => (maxPrice != null && product.totalPrice > maxPrice) || (minPrice != null && product.totalPrice < minPrice))
+          .sort((a, b) => distance(a) - distance(b));
+        products = outside
+          .filter((product) => (maxPrice == null || product.totalPrice <= maxPrice * NEAR) && (minPrice == null || product.totalPrice >= minPrice / NEAR))
+          .slice(0, 3);
+        mode = "over_budget";
+        if (products.length) {
+          budgetNote = "Nothing matches within the budget. These are the closest in-stock prices outside it: say so clearly before mentioning them.";
+        } else {
+          budgetNote =
+            "Nothing in stock matches within or near the budget. Say so." +
+            (outside.length ? ` The nearest in-stock match costs ₹${Math.round(outside[0].totalPrice)}.` : "") +
+            " Do not search again with a different budget unless the shopper asks.";
+        }
       }
     }
 
-    // Nothing within budget: be honest and show the closest prices instead
-    // (still matching what was asked for, never random products).
-    if (!products.length && where.totalPrice) {
-      const { totalPrice, ...rest } = where;
-      const nearest = await smart.searchByMeaning(query, { where: rest, limit: 24, minScore: 0.3 });
-      let pool = nearest?.products.length ? nearest.products : await smart.findProducts({ ...rest, ...keyword }, { take: 24, orderBy: SORTS.price_asc });
-      if (!pool.length && narrowed) pool = await smart.findProducts(rest, { take: 24, orderBy: SORTS.price_asc });
-      products = pool
-        .filter((product) => (maxPrice != null ? product.totalPrice > maxPrice : product.totalPrice < minPrice))
-        .sort((a, b) => (maxPrice != null ? a.totalPrice - b.totalPrice : b.totalPrice - a.totalPrice))
-        .slice(0, 3);
-      overBudget = products.length > 0;
+    if (where.totalPrice && mode === "meaning") {
+      const named = products.filter((product) => words.some((word) => `${product.name} ${product.category}`.toLowerCase().includes(word)));
+      if (named.length) products = named;
     }
 
     if (sort === "price_asc") products.sort((a, b) => a.totalPrice - b.totalPrice);
@@ -131,7 +148,7 @@ const searchProducts = defineTool({
       data: {
         searchMode: mode,
         ...(mode === "meaning" && best < 0.3 ? { note: "Nothing matches closely; these are only the nearest by meaning. Say so." } : {}),
-        ...(overBudget ? { note: "Nothing matches within the budget. These are the closest prices outside it: say so clearly before mentioning them." } : {}),
+        ...(budgetNote ? { note: budgetNote } : {}),
         ...(mode === "filters_only" ? { note: "No product matched the words; these match only the filters. Say so." } : {}),
         count: products.length,
         products: products.map(productBrief),

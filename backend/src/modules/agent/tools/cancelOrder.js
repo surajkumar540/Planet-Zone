@@ -1,8 +1,9 @@
 const { z } = require("zod");
-const { interrupt } = require("@langchain/langgraph");
+const { interrupt, getCurrentTaskInput } = require("@langchain/langgraph");
 const orderService = require("../../order/order.service");
 const { defineTool, orderBrief } = require("./defineTool");
 const { findOwnOrder } = require("./account");
+const { languageOf, lastShopperText, CANCEL } = require("../language");
 
 const rupees = (value) => `₹${Number(value || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
 
@@ -25,7 +26,7 @@ const cancelOrder = defineTool({
     "only call this when they clearly asked to cancel a specific order. Orders can be cancelled only until they are packed.",
   requiresAuth: true,
   schema: z.object({ orderId: z.string().min(3).max(60).describe("The order id or order number such as ORD-AB12CD") }),
-  run: async ({ orderId }, { userId }) => {
+  run: async ({ orderId }, { userId, config }) => {
     const order = await findOwnOrder(userId, orderId);
     if (!order) return { data: { error: `No order "${orderId}" on this account.` } };
     if (!order.cancellable) {
@@ -36,11 +37,14 @@ const cancelOrder = defineTool({
     }
 
     const items = order.items.map((item) => `${item.qty} × ${item.name}`).join(", ");
+    // The graph state holds the request, so a resume sees the same language.
+    const language = languageOf(lastShopperText(getCurrentTaskInput(config)?.messages));
+    const details = `${items}${order.itemCount > order.items.length ? ", …" : ""}, ${rupees(order.total)}, ${order.payment.toLowerCase()}`;
     const decision = interrupt({
       type: "cancel_order",
       orderId: order._id,
       orderNumber: order.orderNumber,
-      summary: `Cancel order ${order.orderNumber} (${items}${order.itemCount > order.items.length ? ", …" : ""}, ${rupees(order.total)}, ${order.payment.toLowerCase()})?`,
+      summary: CANCEL[language].ask(order.orderNumber, details),
     });
 
     if (decision?.approve !== true) {

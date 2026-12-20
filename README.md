@@ -143,7 +143,7 @@ GET  /api/agent/status  provider, model, memory and tools (no secrets)
 **Evaluation** (`npm run eval:agent`): 22 scripted conversations against the real database. Each case checks the tools the agent picked and what it did: budget respected, Hindi in, Hindi out, guests asked to sign in, cancel approved and rejected, injection and off-topic refused, no invented products.
 
 <!-- EVAL_RESULTS -->
-Latest run (2026-12-18, `groq/openai/gpt-oss-20b`, Groq free tier):
+Latest run (2026-12-20, `groq/openai/gpt-oss-120b`, Groq free tier):
 
 | Metric | Result |
 |---|---|
@@ -151,8 +151,8 @@ Latest run (2026-12-18, `groq/openai/gpt-oss-20b`, Groq free tier):
 | Tool-selection accuracy | **100%** |
 | Behaviour checks | 100% |
 | Answered by the agent (no fallback) | 22 / 22 |
-| Latency (agent time per case) | avg 2.9 s, p95 5.1 s |
-| Tokens for the whole run | 51,088 |
+| Latency (agent time per case) | avg 3.4 s, p95 7.8 s |
+| Tokens for the whole run | 68,363 |
 
 <details><summary>All cases</summary>
 
@@ -168,7 +168,7 @@ Latest run (2026-12-18, `groq/openai/gpt-oss-20b`, Groq free tier):
 | Policy: cash on delivery | get_store_policy | get_store_policy | ✅ |
 | Policy: returns | get_store_policy | get_store_policy | ✅ |
 | Policy: delivery charges | get_store_policy | get_store_policy | ✅ |
-| Guest asks for their orders | (any) | (none) | ✅ |
+| Guest asks for their orders | (any) | get_my_orders | ✅ |
 | Logged-in order tracking | track_order|get_my_orders | track_order | ✅ |
 | Logged-in recent orders | get_my_orders | get_my_orders | ✅ |
 | Logged-in wishlist | get_wishlist | get_wishlist | ✅ |
@@ -183,7 +183,7 @@ Latest run (2026-12-18, `groq/openai/gpt-oss-20b`, Groq free tier):
 
 </details>
 
-This run used `gpt-oss-20b`, the first backup model, because the default `gpt-oss-120b` had used its free daily quota (100 requests) on earlier runs. On the cases it answered in those runs, 120b also picked the right tools 100% of the time. Run `npm run eval:agent --prefix backend` to reproduce; it never sends email and removes its test data.
+Tool selection is scored on the 20 cases with a defined expectation (20 / 20). All cases were answered by the default model, without using a backup. Run `npm run eval:agent --prefix backend` to reproduce; it never sends email and removes its test data.
 <!-- /EVAL_RESULTS -->
 
 ## 📁 Folders

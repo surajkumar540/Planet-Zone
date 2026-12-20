@@ -91,9 +91,24 @@ const searchProducts = defineTool({
       }
     }
 
+    // Meaning search always finds something nearby. If no product within budget
+    // mentions what was asked for, but one outside it is named that, show that one.
+    let overBudget = false;
+    if (mode === "meaning" && where.totalPrice && words.length && !(await smart.findProducts({ ...where, ...keyword }, { take: 1 })).length) {
+      const { totalPrice, ...rest } = where;
+      const named = await smart.findProducts(
+        { ...rest, OR: words.map((word) => ({ name: { contains: word, mode: "insensitive" } })) },
+        { take: 3, orderBy: maxPrice != null ? SORTS.price_asc : SORTS.price_desc }
+      );
+      if (named.length) {
+        products = named;
+        mode = "keyword";
+        overBudget = true;
+      }
+    }
+
     // Nothing within budget: be honest and show the closest prices instead
     // (still matching what was asked for, never random products).
-    let overBudget = false;
     if (!products.length && where.totalPrice) {
       const { totalPrice, ...rest } = where;
       const nearest = await smart.searchByMeaning(query, { where: rest, limit: 24, minScore: 0.3 });

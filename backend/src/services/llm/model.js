@@ -126,6 +126,9 @@ const usageOf = (output) => {
   const message = output?.generations?.[0]?.[0]?.message;
   const meta = message?.usage_metadata;
   if (meta) return { input: meta.input_tokens || 0, output: meta.output_tokens || 0 };
+  // Streamed Groq replies carry their counts in the response metadata instead.
+  const streamed = message?.response_metadata?.usage || message?.response_metadata?.x_groq?.usage;
+  if (streamed) return { input: streamed.input_tokens ?? streamed.prompt_tokens ?? 0, output: streamed.output_tokens ?? streamed.completion_tokens ?? 0 };
   const legacy = output?.llmOutput?.tokenUsage || output?.llmOutput?.usage;
   if (legacy) return { input: legacy.promptTokens || legacy.prompt_tokens || 0, output: legacy.completionTokens || legacy.completion_tokens || 0 };
   return { input: 0, output: 0 };

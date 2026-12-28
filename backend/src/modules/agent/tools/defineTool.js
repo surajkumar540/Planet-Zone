@@ -64,6 +64,7 @@ const defineTool = ({ name, description, schema, requiresAuth = false, run }) =>
         orders: result.orders || null,
         cart: result.cart || null,
         signin: Boolean(result.signin),
+        weak: Boolean(result.weak),
       });
       return [asUntrusted(name, result.data), artifact];
     },

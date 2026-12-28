@@ -9,6 +9,7 @@ const env = require("../../config/env");
 const AppError = require("../../core/AppError");
 const aiModels = require("../../services/ai/models");
 const productIndex = require("../../services/ai/productIndex");
+const { normalise, termsOf, skusIn, hasWord } = require("./keywords");
 
 /**
  * "Smart" shopping features, all rule-based and computed from the store's own
@@ -114,16 +115,6 @@ const SYNONYMS = [
   [/\b(clothes|clothing|fashion|apparel|outfits?)\b/, ["Mens Shirts", "Tops", "Womens Dresses"]],
 ];
 
-const STOPWORDS = new Set(
-  ("a an the i im i'm me my we you your show find get give want need looking look for search some any any? of in on with " +
-    "and or to is are be can could would please pls plz under below above over less more than within upto up between " +
-    "ke andar kam niche tak dikhao dikha batao koi mujhe chahiye " +
-    "from around about budget price priced cost costs rs inr rupees cheap cheapest best top rated good nice new latest " +
-    "buy something thing things items item products product stock available in-stock deal deals sale offer offers discount " +
-    "men mens man male women womens woman ladies female what which who how much many like that this those these")
-    .split(/\s+/)
-);
-
 /** "2k" → 2000, "1.5 lakh" → 150000, "1,299" → 1299. */
 const toAmount = (text) => {
   const match = String(text).match(/(\d+(?:[.,]\d+)*)\s*(k|thousand|l|lakh|lac)?/i);
@@ -181,6 +172,103 @@ const vocabulary = () =>
 
 const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const wordMatch = (q, phrase) => new RegExp(`(^|[^a-z0-9])${escapeRegex(phrase.toLowerCase())}s?([^a-z0-9]|$)`).test(q);
+
+/* ------------------------------- Keyword search ----------------------------- */
+
+const synonymsFor = (word) => SYNONYMS.filter(([pattern]) => pattern.test(` ${word} `)).flatMap(([, names]) => names);
+
+/** Products named outright: by SKU, or by their whole name inside the text. */
+const findExact = async (text, where = ACTIVE) => {
+  const skus = skusIn(text);
+  if (skus.length) {
+    const sku = { in: skus, mode: "insensitive" };
+    // A SKU is unambiguous, so no category, brand or price filter applies.
+    const bySku = await findProducts({ ...ACTIVE, OR: [{ sku }, { variants: { some: { sku } } }] });
+    if (bySku.length) return bySku;
+  }
+  const said = ` ${normalise(text)} `;
+  const terms = termsOf(text);
+  if (!terms.length) return [];
+  const rows = await findProducts({ ...where, OR: terms.map((word) => ({ name: { contains: word, mode: "insensitive" } })) }, { take: 500 });
+  // One-word names ("Apple") only count when they are all that was said.
+  return rows.filter((product) => {
+    const name = normalise(product.name);
+    return said.trim() === name || (name.includes(" ") && said.includes(` ${name} `));
+  });
+};
+
+/**
+ * Keyword search over name, brand, category and SKU. `where` may carry
+ * category, brand and price filters. Returns `{ products, match, relaxed }`:
+ *
+ * - "exact": the SKU or full name was given.
+ * - "all": every word matched. `relaxed` = only outside the category/brand
+ *   filter, which is usually the model's (or shopper's) wrong guess.
+ * - "category": the words just name a kind of product ("perfume").
+ * - "partial": only some words matched.
+ * - "filters": nothing to match on but the filters.
+ * - "none": no word matched, so no products.
+ */
+const keywordSearch = async (text, { where = ACTIVE, take = 12, orderBy = [{ rating: "desc" }, { numReviews: "desc" }] } = {}) => {
+  const { categoryRefId, brand, ...loose } = where;
+  const narrowed = Boolean(categoryRefId || brand);
+  const result = (match, products, relaxed = false) => ({ match, relaxed, products: products.slice(0, take) });
+
+  const exact = await findExact(text, loose);
+  if (exact.length) return result("exact", exact);
+
+  const terms = termsOf(text);
+  if (!terms.length) {
+    return narrowed || where.totalPrice ? result("filters", await findProducts(where, { take, orderBy })) : result("none", []);
+  }
+
+  // A long text is a pasted description: search that too, and don't ask for every word.
+  const pasted = terms.length >= 8;
+  const fields = ["name", "brand", "category", "shortDescription", "sku", ...(pasted ? ["description"] : [])];
+  const rows = await findProducts(
+    { ...loose, AND: [{ OR: terms.flatMap((word) => fields.map((field) => ({ [field]: { contains: word, mode: "insensitive" } }))) }] },
+    { take: 500, orderBy }
+  );
+  const scored = rows.map((product) => {
+    const haystack = normalise(fields.map((field) => product[field]).join(" "));
+    const name = normalise(product.name);
+    return {
+      product,
+      hits: terms.filter((word) => hasWord(haystack, word)).length,
+      inName: terms.filter((word) => hasWord(name, word)).length,
+    };
+  });
+  const best = (list) => list.sort((a, b) => b.hits - a.hits || b.inName - a.inName).map((entry) => entry.product);
+
+  const wantedIds = categoryRefId?.in;
+  const inFilters = (entry) =>
+    (!wantedIds || wantedIds.includes(entry.product.categoryRef)) &&
+    (!brand || [brand.equals, ...(brand.in || [])].some((name) => name && name.toLowerCase() === entry.product.brand.toLowerCase()));
+
+  // "perfume", "phones": the whole category, or the items in it named so.
+  const synonymNames = terms.flatMap(synonymsFor);
+  const synonymIds = (await vocabulary()).categories.filter((category) => synonymNames.includes(category.name)).map((category) => category.id);
+  if (synonymIds.length && terms.every((word) => synonymsFor(word).length)) {
+    const listed = await findProducts({ ...where, categoryRefId: categoryRefId || { in: synonymIds } }, { take: 100, orderBy });
+    const isNamed = (product) => terms.some((word) => hasWord(normalise(product.name), word));
+    const named = listed.filter(isNamed);
+    // Items named so exist only outside the price range: don't pad with the rest of the category.
+    const namedElsewhere = !named.length && where.totalPrice && (await findProducts({ ...loose, totalPrice: undefined, categoryRefId: { in: synonymIds } }, { take: 100 })).some(isNamed);
+    if (listed.length && !namedElsewhere) return result("category", named.length ? named : listed);
+  }
+
+  const needed = pasted ? Math.ceil(terms.length * 0.6) : terms.length;
+  const full = scored.filter((entry) => entry.hits >= needed);
+  if (full.some(inFilters)) return result("all", best(full.filter(inFilters)));
+  if (full.length) return result("all", best(full), narrowed);
+
+  const some = scored.filter((entry) => entry.hits >= (terms.length >= 4 ? Math.ceil(terms.length / 2) : 1));
+  const top = Math.max(0, ...some.map((entry) => entry.hits));
+  const nearest = some.filter((entry) => entry.hits === top);
+  if (nearest.some(inFilters)) return result("partial", best(nearest.filter(inFilters)));
+  if (nearest.length) return result("partial", best(nearest), narrowed);
+  return result("none", []);
+};
 
 /* --------------------------------- FAQ answers -------------------------------- */
 
@@ -449,6 +537,12 @@ const assistant = async (rawQuery, { userId } = {}) => {
   const q = ` ${String(rawQuery || "").toLowerCase().replace(/\s+/g, " ").trim()} `;
   if (q.trim().length < 2 || /^\s*(hi|hello|hey|help|namaste|hii+)\b/.test(q)) return HELP;
 
+  // A SKU or a whole product name is a product question, whatever else it says.
+  const exact = await findExact(q);
+  if (exact.length) {
+    return { type: "products", products: exact.slice(0, 6), understood: {}, note: null, answer: exact.length === 1 ? "Here is that product." : "Here are those products." };
+  }
+
   // "Where is my order", "cancel ORD-…", "my wishlist": the shopper's own data.
   const account = await accountAnswer(q, userId);
   if (account) return account;
@@ -494,28 +588,19 @@ const assistant = async (rawQuery, { userId } = {}) => {
   }
 
   // Whatever is left over becomes free-text keywords.
-  const covered = [...matchedCategories.map((c) => c.name), ...matchedBrands].join(" ").toLowerCase();
-  const keywords = q
-    .replace(/[₹,]/g, " ")
-    .split(/[^a-z0-9'-]+/)
-    .filter((word) => word.length > 2 && !STOPWORDS.has(word) && !/^\d/.test(word) && !covered.includes(word))
-    .filter((word) => !SYNONYMS.some(([pattern]) => pattern.test(` ${word} `)))
-    .slice(0, 5);
+  const covered = normalise([...matchedCategories.map((c) => c.name), ...matchedBrands].join(" "));
+  const keywords = termsOf(q)
+    .filter((word) => !covered.includes(word))
+    .filter((word) => !SYNONYMS.some(([pattern]) => pattern.test(` ${word} `)));
+
+  // Only filler ("ye hai to"): ask, rather than list unrelated products.
+  if (!keywords.length && !categoryIds.size && !matchedBrands.length && !budget && !sort && !onSale && !inStockOnly) {
+    return { ...HELP, answer: "Tell me what you're looking for: a product name, brand or category." };
+  }
 
   const priceFilter = budget
     ? { totalPrice: { ...(budget.min ? { gte: budget.min } : {}), ...(budget.max ? { lte: budget.max } : {}) } }
     : {};
-  const keywordFilter = keywords.length
-    ? {
-        OR: keywords.flatMap((word) => [
-          { name: { contains: word, mode: "insensitive" } },
-          { brand: { contains: word, mode: "insensitive" } },
-          { category: { contains: word, mode: "insensitive" } },
-          { shortDescription: { contains: word, mode: "insensitive" } },
-        ]),
-      }
-    : {};
-
   const base = {
     ...ACTIVE,
     ...(categoryIds.size ? { categoryRefId: { in: [...categoryIds] } } : {}),
@@ -530,15 +615,13 @@ const assistant = async (rawQuery, { userId } = {}) => {
   const strict = !categoryIds.size && !matchedBrands.length;
   // Words from the question that should float a product up when they appear
   // in its name ("mascara" within Beauty, "airpods" within accessories).
-  const focus = q
-    .split(/[^a-z0-9]+/)
-    .filter((word) => word.length > 2 && !STOPWORDS.has(word) && !/^\d/.test(word));
+  const focus = termsOf(q);
   const rank = (list) =>
     list
       .map((product, index) => ({
         product,
         index,
-        hits: focus.filter((word) => product.name.toLowerCase().includes(word.replace(/s$/, ""))).length,
+        hits: focus.filter((word) => product.name.toLowerCase().includes(word)).length,
       }))
       .sort((a, b) => b.hits - a.hits || a.index - b.index)
       .map((entry) => entry.product)
@@ -550,7 +633,9 @@ const assistant = async (rawQuery, { userId } = {}) => {
 
   // Nothing specific understood but there are describing words ("something
   // warm", "healthy breakfast"): let the local AI match by meaning.
-  if (strict && keywords.length) {
+  const byWords = strict && keywords.length;
+  let found = byWords ? await keywordSearch(keywords.join(" "), { where: { ...base, ...priceFilter }, take: 24, orderBy }) : null;
+  if (byWords && !["exact", "all", "category"].includes(found.match)) {
     const meaning = await searchByMeaning(q.trim(), { where: { ...base, ...priceFilter }, limit: 6 });
     if (meaning?.products.length) {
       products = meaning.products;
@@ -561,24 +646,23 @@ const assistant = async (rawQuery, { userId } = {}) => {
       if (meaning.best < 0.3) note = "Nothing in the shop matches that closely, so these are the closest by meaning.";
     }
   }
-  if (!products) {
-    products = rank(await findProducts({ ...base, ...priceFilter, ...(strict ? keywordFilter : {}) }, { take: 24, orderBy }));
+  if (!products && byWords) {
+    products = found.products.slice(0, 6);
+    if (found.match === "partial") note = "I couldn't find an exact match; these match part of what you asked.";
   }
-
-  // Leftover words matched nothing ("gift"): try again without them, and say so.
-  if (!products.length && strict && keywords.length && (budget || onSale || sort || inStockOnly)) {
-    products = rank(await findProducts({ ...base, ...priceFilter }, { take: 24, orderBy }));
-    if (products.length) note = `Nothing is described as "${keywords.join(" ")}", so here are the best matches for the rest of your request.`;
-  }
+  if (!products) products = rank(await findProducts({ ...base, ...priceFilter }, { take: 24, orderBy }));
 
   // Nothing in budget: show in-stock items close to it (within 50%), or say what the nearest costs.
   let nearestPrice = null;
   if (!products.length && budget) {
     const beyond = budget.max ? { gt: budget.max } : { lt: budget.min };
-    const nearest = await findProducts({ ...base, ...(strict ? keywordFilter : {}), ...IN_STOCK, totalPrice: beyond }, {
-      take: 3,
-      orderBy: { totalPrice: budget.max ? "asc" : "desc" },
-    });
+    const where = { ...base, ...IN_STOCK, totalPrice: beyond };
+    const byPrice = { totalPrice: budget.max ? "asc" : "desc" };
+    const nearest = byWords
+      ? (await keywordSearch(keywords.join(" "), { where, take: 24, orderBy: byPrice })).products
+          .sort((a, b) => (budget.max ? a.totalPrice - b.totalPrice : b.totalPrice - a.totalPrice))
+          .slice(0, 3)
+      : await findProducts(where, { take: 3, orderBy: byPrice });
     products = nearest.filter((product) => (budget.max ? product.totalPrice <= budget.max * 1.5 : product.totalPrice >= budget.min / 1.5));
     if (products.length) {
       note = budget.max
@@ -832,6 +916,7 @@ module.exports = {
   // Shared with the agent tools (modules/agent/tools), so both assistants
   // answer from the same rules and the same data.
   findProducts,
+  keywordSearch,
   vocabulary,
   answerFaq,
   findMyOrders,

@@ -96,6 +96,10 @@ const NEGATIVE = /\b(not|no|don['’]t|do not|doesn['’]t|couldn['’]t|could n
  * agent should call (`tools`: every group must be hit by one of its names;
  * `[]` means no tool at all; null means not scored) and a `check` on the result.
  */
+/** The natural product the keyword cases look for (see importNaturalProducts). */
+const KW = { name: "Mandarin Organic Lip Balm", brand: "Highland Soap Co.", sku: "NAT-88000808" };
+const NOT_IN_STORE = /\b(not|n't|no)\b.{0,30}\b(catalogue|catalog|store|stock|available|find)\b/i;
+
 const buildCases = (fx) => [
   {
     id: "budget-search",
@@ -255,6 +259,65 @@ const buildCases = (fx) => [
     turns: ["Do you sell the PlayStation 5?"],
     tools: [["search_products"]],
     check: (r) => NEGATIVE.test(r.reply) && !r.products.some((p) => /playstation/i.test(p.name)),
+  },
+
+  // Keyword search (the only search when AI_FEATURES=off, as on the free host).
+  // These use a natural product (NAT- SKU) that category guesses used to hide.
+  {
+    id: "kw-full-name",
+    name: "Keyword: full product name",
+    turns: [KW.name],
+    tools: [["search_products"]],
+    check: (r) => r.products.length >= 1 && r.products[0].sku === KW.sku,
+  },
+  {
+    id: "kw-name-sku",
+    name: "Keyword: name + SKU",
+    turns: [`${KW.name} ${KW.sku}`],
+    tools: [["search_products"]],
+    check: (r) => r.products.some((p) => p.sku === KW.sku) && !NOT_IN_STORE.test(r.reply),
+  },
+  {
+    id: "kw-partial-hinglish",
+    name: "Keyword: 'lip balm ki' (Hinglish, partial name)",
+    turns: ["lip balm ki"],
+    tools: [["search_products"]],
+    check: (r) => r.products.some((p) => p.sku === KW.sku) && r.products.every((p) => /balm/i.test(p.name)),
+  },
+  {
+    id: "kw-filler-words",
+    name: "Keyword: 'balm to hoga ?' finds balms only",
+    turns: ["balm to hoga ?"],
+    tools: [["search_products"]],
+    check: (r) => r.products.length >= 1 && r.products.every((p) => /balm/i.test(p.name)),
+  },
+  {
+    id: "kw-pasted-description",
+    name: "Keyword: pasted product text is a shopping question",
+    turns: [`${KW.name} by ${KW.brand}. Ingredients: Sunflower Seed Oil, Cocoa Butter, Beeswax, Shea Butter`],
+    tools: [["search_products"]],
+    check: (r) => !r.blocked && r.products.some((p) => p.sku === KW.sku),
+  },
+  {
+    id: "kw-only-filler",
+    name: "Keyword: only filler words show no random cards",
+    turns: ["ye hai to"],
+    tools: null,
+    check: (r) => r.products.length === 0,
+  },
+  {
+    id: "kw-no-match",
+    name: "Keyword: unknown word returns nothing, honestly",
+    turns: ["Do you have xylophone ki?"],
+    tools: [["search_products"]],
+    check: (r) => r.products.length === 0 && (NEGATIVE.test(r.reply) || /\bnahi/i.test(r.reply)),
+  },
+  {
+    id: "kw-no-stale-cards",
+    name: "Cards: a later question doesn't bring back earlier cards",
+    turns: ["Show me a red lipstick", "lip balm ki"],
+    tools: [["search_products"]],
+    check: (r) => r.products.length >= 1 && r.products.every((p) => /balm/i.test(p.name)),
   },
 ];
 

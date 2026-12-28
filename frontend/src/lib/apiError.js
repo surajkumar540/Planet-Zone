@@ -31,7 +31,7 @@ export const getErrorMessage = (error, fallback = "Something went wrong. Please 
   }
 
   if (error.code === "ECONNABORTED") {
-    return "The server is taking too long to respond. Please try again.";
+    return "The server is still waking up. Give it a few seconds and try again.";
   }
   if (error.isAxiosError || error.message === "Network Error") {
     return "Can't reach the server. Check your connection and try again.";

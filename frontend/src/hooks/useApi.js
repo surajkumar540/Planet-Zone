@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getErrorMessage } from "../lib/apiError";
+import { onServerUp } from "../api/serverStatus";
 
 /* ------------------------------ Request sharing ----------------------------- */
 
@@ -140,6 +141,19 @@ export const useApi = (
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- params compared by value.
   }, [serialisedParams, enabled, reloadToken]);
+
+  // A screen that failed while the server was asleep reloads itself once it answers.
+  const failed = useRef(false);
+  failed.current = Boolean(error);
+  useEffect(
+    () =>
+      onServerUp(() => {
+        if (!failed.current) return;
+        forceNext.current = true;
+        setReloadToken((token) => token + 1);
+      }),
+    []
+  );
 
   const refetch = useCallback(() => {
     forceNext.current = true;

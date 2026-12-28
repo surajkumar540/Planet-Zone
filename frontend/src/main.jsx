@@ -10,9 +10,13 @@ import { ToastProvider } from "./components/ui/Toast.jsx";
 import ErrorBoundary from "./components/ui/ErrorBoundary.jsx";
 import { I18nProvider } from "./lib/i18n.jsx";
 import { installImageFallback } from "./lib/imageFallback.js";
+import ServerWakingBanner from "./components/ui/ServerWakingBanner.jsx";
+import { warmServer } from "./api/serverStatus.js";
 import "./index.css";
 
 installImageFallback();
+// Wake the API (and its database) now, while the page loads.
+warmServer();
 
 /*
  * Provider order matters: the theme must wrap everything that renders, and the
@@ -30,6 +34,7 @@ ReactDOM.createRoot(document.getElementById("root")).render(
             <ErrorBoundary>
               <App />
             </ErrorBoundary>
+            <ServerWakingBanner />
           </BrowserRouter>
         </ToastProvider>
       </AppThemeProvider>

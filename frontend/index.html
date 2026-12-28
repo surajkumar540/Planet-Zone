@@ -29,7 +29,8 @@
       (function applyStoredAppearance() {
         try {
           var stored = JSON.parse(localStorage.getItem("planet.appearance") || "null") || {};
-          var mode = stored.themeMode || "system";
+          var mode = stored.themeMode || "light";
+          if (mode === "system" && !(stored.themeVersion >= 2)) mode = "light";
           var resolved =
             mode === "system"
               ? window.matchMedia("(prefers-color-scheme: dark)").matches

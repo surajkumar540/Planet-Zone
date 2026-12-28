@@ -4,7 +4,9 @@ import { DEFAULT_ACCENT, DENSITIES, FONT_SIZES, getPreset } from "./presets";
 const STORAGE_KEY = "planet.appearance";
 
 const DEFAULT_APPEARANCE = {
-  themeMode: "system",
+  themeMode: "light",
+  // Bumped when the default changes: older saved "system" choices were never picked by the user.
+  themeVersion: 2,
   accentColor: DEFAULT_ACCENT,
   fontSize: "md",
   density: "comfortable",
@@ -16,7 +18,10 @@ const ThemeContext = createContext(null);
 const readStored = () => {
   try {
     const stored = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
-    return stored ? { ...DEFAULT_APPEARANCE, ...stored } : DEFAULT_APPEARANCE;
+    if (!stored) return DEFAULT_APPEARANCE;
+    // "system" saved before version 2 was just the old default, not a choice: use light.
+    const migrated = stored.themeVersion >= 2 || stored.themeMode !== "system" ? stored : { ...stored, themeMode: "light" };
+    return { ...DEFAULT_APPEARANCE, ...migrated, themeVersion: 2 };
   } catch {
     return DEFAULT_APPEARANCE;
   }

@@ -1,5 +1,6 @@
 import axios from "axios";
 import { clearSession, getToken } from "../utils/functions";
+import { markGaveUp, markUp, markWaking } from "./serverStatus";
 
 // Empty in development so requests go through the Vite dev proxy.
 const baseURL = import.meta.env.VITE_PUBLIC_URL || "";
@@ -7,7 +8,7 @@ const baseURL = import.meta.env.VITE_PUBLIC_URL || "";
 const instance = axios.create({
   baseURL,
   headers: { "Content-Type": "application/json" },
-  timeout: 30000,
+  timeout: 25000,
 });
 
 instance.interceptors.request.use(
@@ -23,18 +24,23 @@ instance.interceptors.request.use(
 
 /** Gateway errors that usually mean "try again", e.g. the database waking up. */
 const RETRYABLE_STATUS = [502, 503, 504];
-const RETRY_DELAY_MS = 800;
+// A sleeping free-tier server takes up to a minute to wake: keep trying for that long.
+const RETRY_DELAYS_MS = [800, 2000, 4000, 6000, 8000];
+const GIVE_UP_AFTER_MS = 75000;
 
 /**
- * A read that failed because the connection dropped, or the server briefly
- * could not answer, is retried once before the screen shows an error. Writes
- * are never retried: repeating a POST could place an order twice.
+ * A read that timed out, lost its connection or got a gateway error is retried
+ * a few times (the server may be waking up) before the screen shows an error.
+ * Writes are never retried: repeating a POST could place an order twice.
  */
 const shouldRetry = (error) => {
   const config = error?.config;
-  if (!config || config.__retried) return false;
+  if (!config) return false;
   if ((config.method || "get").toLowerCase() !== "get") return false;
-  if (error.code === "ERR_CANCELED" || error.code === "ECONNABORTED") return false;
+  if (error.code === "ERR_CANCELED") return false;
+  const attempt = config.__attempt || 0;
+  const started = config.__started || Date.now();
+  if (attempt >= RETRY_DELAYS_MS.length || Date.now() - started > GIVE_UP_AFTER_MS) return false;
   return !error.response || RETRYABLE_STATUS.includes(error.response.status);
 };
 
@@ -42,14 +48,22 @@ const shouldRetry = (error) => {
 const AUTH_PATHS = ["/api/login", "/api/signup", "/api/otpVerify", "/api/tokenVerification"];
 
 instance.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    markUp();
+    return response;
+  },
   (error) => {
     if (shouldRetry(error)) {
-      error.config.__retried = true;
-      return new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS)).then(() =>
+      const attempt = error.config.__attempt || 0;
+      error.config.__attempt = attempt + 1;
+      error.config.__started = error.config.__started || Date.now();
+      // The first retry is quick and silent; after that the shopper is told.
+      if (attempt >= 1) markWaking();
+      return new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[attempt])).then(() =>
         instance(error.config)
       );
     }
+    if (!error.response) markGaveUp();
 
     const status = error?.response?.status;
     const url = error?.config?.url || "";

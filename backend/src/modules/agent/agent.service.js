@@ -60,6 +60,7 @@ const collectTurn = (messages) => {
   const lastHumanIndex = messages.map(typeOf).lastIndexOf("human");
   const turn = messages.slice(lastHumanIndex + 1);
   const products = new Map();
+  const looseProducts = new Map();
   const orders = new Map();
   const toolCalls = [];
   let signin = false;
@@ -71,13 +72,15 @@ const collectTurn = (messages) => {
     const artifact = message.artifact || {};
     if (!artifact.tool) continue; // a call skipped at the lookup limit never ran
     toolCalls.push({ name: message.name, args: argsById.get(message.tool_call_id) || {}, ms: artifact.ms });
-    (artifact.products || []).forEach((product) => product && products.set(product._id, product));
+    // Loose matches (partial, over budget) give way to real ones found in the same turn.
+    const bucket = artifact.weak ? looseProducts : products;
+    (artifact.products || []).forEach((product) => product && bucket.set(product._id, product));
     (artifact.orders || []).forEach((order) => order && orders.set(order._id, order)); // later = fresher
     if (artifact.signin) signin = true;
     if (artifact.cart) cart = artifact.cart;
   }
   const reply = textOf([...turn].reverse().find((message) => typeOf(message) === "ai" && textOf(message.content).trim())?.content).trim();
-  return { reply, products: [...products.values()].slice(0, 8), orders: [...orders.values()].slice(0, 5), toolCalls, signin, cart };
+  return { reply, products: [...(products.size ? products : looseProducts).values()].slice(0, 8), orders: [...orders.values()].slice(0, 5), toolCalls, signin, cart };
 };
 
 /** The rule-based assistant's answer in the agent's response shape. */

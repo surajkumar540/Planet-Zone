@@ -1,6 +1,7 @@
 const { z } = require("zod");
 const smart = require("../../smart/smart.service");
 const productService = require("../../product/product.service");
+const { termsOf, hasWord, normalise } = require("../../smart/keywords");
 const { toProduct } = require("../../../db/mappers");
 const { isUuid } = require("../../../utils/schemas");
 const { defineTool, productBrief } = require("./defineTool");
@@ -28,8 +29,6 @@ const categoryIdsFor = async (name) => {
 /** "Close to the budget": up to this factor beyond it. */
 const NEAR = 1.5;
 
-const STOP = /^(the|and|for|with|some|any|best|good|cheap|buy|show|find|under|below|above|price|products?|items?)$/i;
-
 const searchProducts = defineTool({
   name: "search_products",
   description:
@@ -37,7 +36,7 @@ const searchProducts = defineTool({
     "Put what the shopper wants in `query` in English (translate if needed); use the filters for budget in INR, brand, category and sort. " +
     "Returns real products with ids, prices in INR, ratings and stock.",
   schema: z.object({
-    query: z.string().min(1).max(120).describe("What to look for, in English, e.g. 'wireless headphones' or 'gift for a runner'"),
+    query: z.string().min(1).max(500).describe("What to look for, in English, e.g. 'wireless headphones' or 'gift for a runner'. Keep a product name, SKU or pasted text exactly as written"),
     category: z.string().max(60).optional().describe("Category or department name, e.g. 'Laptops', 'Beauty', 'Fashion'"),
     brand: z.string().max(60).optional().describe("Exact brand name if the shopper named one"),
     minPrice: z.number().min(0).optional().describe("Lowest price in INR"),
@@ -56,41 +55,22 @@ const searchProducts = defineTool({
       where.totalPrice = { ...(minPrice != null ? { gte: minPrice } : {}), ...(maxPrice != null ? { lte: maxPrice } : {}) };
     }
 
-    // Singular stems, so "headphones" also finds "Headphone".
-    const words = query
-      .toLowerCase()
-      .split(/[^a-z0-9]+/)
-      .filter((word) => word.length > 2 && !STOP.test(word))
-      .map((word) => (word.length > 4 ? word.replace(/(es|s)$/, "") : word))
-      .slice(0, 5);
-    const keyword = words.length
-      ? {
-          OR: words.flatMap((word) => [
-            { name: { contains: word, mode: "insensitive" } },
-            { brand: { contains: word, mode: "insensitive" } },
-            { category: { contains: word, mode: "insensitive" } },
-            { shortDescription: { contains: word, mode: "insensitive" } },
-          ]),
-        }
-      : {};
+    const words = termsOf(query);
     const narrowed = Boolean(where.categoryRefId || where.brand);
+    const orderBy = SORTS[sort] || SORTS.rating;
+    const take = sort === "relevance" ? limit : 24;
 
-    // Meaning search when the local model is ready (it also understands
-    // "something warm for winter"); keyword search otherwise.
-    let products = null;
+    // Name, SKU and word matches first. Otherwise meaning search when the local
+    // model is ready (it also understands "something warm for winter").
+    const keyword = await smart.keywordSearch(query, { where, take, orderBy });
+    let { products } = keyword;
     let mode = "keyword";
-    const meaning = await smart.searchByMeaning(query, { where, limit: sort === "relevance" ? limit : 24 });
-    if (meaning?.products.length) {
-      products = meaning.products;
-      mode = "meaning";
-    }
-    if (!products) {
-      const orderBy = SORTS[sort] || SORTS.rating;
-      products = await smart.findProducts({ ...where, ...keyword }, { take: limit, orderBy });
-      // The words narrowed too far but the filters alone have results.
-      if (!products.length && words.length && narrowed) {
-        products = await smart.findProducts(where, { take: limit, orderBy });
-        mode = "filters_only";
+    let meaning = null;
+    if (!["exact", "all", "category"].includes(keyword.match)) {
+      meaning = await smart.searchByMeaning(query, { where, limit: take });
+      if (meaning?.products.length) {
+        products = meaning.products;
+        mode = "meaning";
       }
     }
 
@@ -98,20 +78,13 @@ const searchProducts = defineTool({
     // or none, and say so. Meaning search always finds something nearby, so its
     // results count only if something in budget mentions what was asked for.
     let budgetNote = null;
-    const missed =
-      where.totalPrice &&
-      (!products.length || (mode === "meaning" && words.length && !(await smart.findProducts({ ...where, ...keyword }, { take: 1 })).length));
+    const missed = where.totalPrice && (!products.length || (mode === "meaning" && words.length && keyword.match === "none"));
     if (missed) {
       const { totalPrice, ...rest } = where;
       const inStock = { ...rest, countInStock: { gt: 0 } };
-      const mentions = words.flatMap((word) => [
-        { name: { contains: word, mode: "insensitive" } },
-        { category: { contains: word, mode: "insensitive" } },
-      ]);
-      let matches = words.length ? await smart.findProducts({ ...inStock, OR: mentions }, { take: 60 }) : [];
+      let matches = (await smart.keywordSearch(query, { where: inStock, take: 60 })).products;
       if (!matches.length && !products.length) {
-        if (narrowed) matches = await smart.findProducts(inStock, { take: 60 });
-        else matches = ((await smart.searchByMeaning(query, { where: inStock, limit: 24, minScore: 0.3 }))?.products || []);
+        matches = (await smart.searchByMeaning(query, { where: inStock, limit: 24, minScore: 0.3 }))?.products || [];
       }
       if (matches.length || !products.length) {
         const distance = (product) => (maxPrice != null && product.totalPrice > maxPrice ? product.totalPrice - maxPrice : minPrice - product.totalPrice);
@@ -124,17 +97,14 @@ const searchProducts = defineTool({
         mode = "over_budget";
         if (products.length) {
           budgetNote = "Nothing matches within the budget. These are the closest in-stock prices outside it: say so clearly before mentioning them.";
-        } else {
-          budgetNote =
-            "Nothing in stock matches within or near the budget. Say so." +
-            (outside.length ? ` The nearest in-stock match costs ₹${Math.round(outside[0].totalPrice)}.` : "") +
-            " Do not search again with a different budget unless the shopper asks.";
+        } else if (outside.length) {
+          budgetNote = `Nothing in stock matches within or near the budget. Say so. The nearest in-stock match costs ₹${Math.round(outside[0].totalPrice)}. Do not search again with a different budget unless the shopper asks.`;
         }
       }
     }
 
     if (where.totalPrice && mode === "meaning") {
-      const named = products.filter((product) => words.some((word) => `${product.name} ${product.category}`.toLowerCase().includes(word)));
+      const named = products.filter((product) => words.some((word) => hasWord(normalise(`${product.name} ${product.category}`), word)));
       if (named.length) products = named;
     }
 
@@ -144,16 +114,24 @@ const searchProducts = defineTool({
     products = products.slice(0, limit);
 
     const best = products[0]?.match;
+    const partial = mode === "keyword" && keyword.match === "partial";
+    const farOff = mode === "meaning" && best < 0.3;
+    const note =
+      budgetNote ||
+      (!products.length
+        ? "No product in the catalogue matches these words. Say so honestly and ask for another name or word; do not offer unrelated products."
+        : farOff
+          ? "Nothing matches closely; these are only the nearest by meaning. Say so."
+          : partial
+            ? "No product matches all the words; these match only some. Say so."
+            : keyword.relaxed && mode === "keyword"
+              ? "Found outside the category or brand you filtered by. These are real matches."
+              : null);
     return {
-      data: {
-        searchMode: mode,
-        ...(mode === "meaning" && best < 0.3 ? { note: "Nothing matches closely; these are only the nearest by meaning. Say so." } : {}),
-        ...(budgetNote ? { note: budgetNote } : {}),
-        ...(mode === "filters_only" ? { note: "No product matched the words; these match only the filters. Say so." } : {}),
-        count: products.length,
-        products: products.map(productBrief),
-      },
+      data: { searchMode: mode, ...(note ? { note } : {}), count: products.length, products: products.map(productBrief) },
       products,
+      // Loose matches: their cards give way to better ones found in the same turn.
+      weak: partial || farOff || mode === "over_budget",
     };
   },
 });
